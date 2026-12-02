@@ -97,7 +97,7 @@ jobs:
 
   ci:
     name: ci
-    if: always()
+    if: ${{ !cancelled() }}
     needs: [matis, test, checks, dashboard]
     runs-on: blacksmith-4vcpu-ubuntu-2404
     steps:
