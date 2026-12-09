@@ -144,10 +144,18 @@ publish() {
 }
 
 main() {
-  local platform version state
+  local platform version state newer_tag
   platform=$(detect_platform)
   gh auth status
   git fetch origin --tags
+  # Main CI runs can finish out of order. Do not release an older commit afterward.
+  if [[ ${GITHUB_EVENT_NAME:-} == workflow_run ]]; then
+    newer_tag=$(python3 scripts/releaseVersion.py newer-tag)
+    if [[ -n $newer_tag ]]; then
+      echo "A newer commit is already tagged $newer_tag; skipping"
+      return
+    fi
+  fi
   version=$(python3 scripts/releaseVersion.py release)
   validate_version "$version"
   state=$(release_state "$version")

@@ -6,6 +6,8 @@ import subprocess
 import tomllib
 from pathlib import Path
 
+STABLE_TAG = re.compile(r"v(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)")
+
 
 def semver(value):
     match = re.fullmatch(r"(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)", value)
@@ -16,7 +18,7 @@ def semver(value):
 
 def next_version(base, tags, current_tags):
     baseline = semver(base)
-    versions = {tag: semver(tag[1:]) for tag in tags if re.fullmatch(r"v(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)", tag)}
+    versions = {tag: semver(tag[1:]) for tag in tags if STABLE_TAG.fullmatch(tag)}
     current = [versions[tag] for tag in current_tags if tag in versions]
     if current:
         return ".".join(map(str, max(current)))
@@ -24,6 +26,12 @@ def next_version(base, tags, current_tags):
         return base
     major, minor, patch = max(versions.values())
     return f"{major}.{minor}.{patch + 1}"
+
+
+def newer_stable_tag():
+    descendants = subprocess.check_output(["git", "tag", "--contains", "HEAD"], text=True).splitlines()
+    current = set(subprocess.check_output(["git", "tag", "--points-at", "HEAD"], text=True).splitlines())
+    return next((tag for tag in descendants if tag not in current and STABLE_TAG.fullmatch(tag)), "")
 
 
 def stamp_version(manifest, lockfile, version):
@@ -42,6 +50,9 @@ def stamp_version(manifest, lockfile, version):
 
 
 def main():
+    if sys.argv[1:] == ["newer-tag"]:
+        print(newer_stable_tag())
+        return
     manifest = Path("matis-rust/Cargo.toml")
     if len(sys.argv) == 3 and sys.argv[1] == "stamp":
         stamp_version(manifest, Path("matis-rust/Cargo.lock"), sys.argv[2])
