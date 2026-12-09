@@ -1,3 +1,5 @@
+import subprocess
+import sys
 import tempfile
 import tomllib
 import unittest
@@ -20,6 +22,38 @@ class ReleaseVersionTests(unittest.TestCase):
 
     def test_rerun_reuses_tag_on_same_commit(self):
         self.assertEqual(next_version("0.1.0", ["v0.1.2", "v0.1.3"], ["v0.1.2"]), "0.1.2")
+
+    def test_out_of_order_release_checks_for_newer_stable_tags(self):
+        script = Path(__file__).with_name("releaseVersion.py").resolve()
+        with tempfile.TemporaryDirectory() as directory:
+            def git(*args):
+                return subprocess.check_output(
+                    ["git", "-c", "user.name=Test", "-c", "user.email=test@example.com",
+                     "-c", "commit.gpgSign=false", "-c", "tag.gpgSign=false", *args],
+                    cwd=directory, text=True, stderr=subprocess.PIPE,
+                ).strip()
+
+            def newer_tag():
+                return subprocess.check_output(
+                    [sys.executable, script, "newer-tag"], cwd=directory, text=True,
+                ).strip()
+
+            git("init", "--quiet")
+            git("commit", "--allow-empty", "-m", "previous release")
+            git("tag", "v0.1.1")
+            git("commit", "--allow-empty", "-m", "older CI run")
+            older = git("rev-parse", "HEAD")
+            git("commit", "--allow-empty", "-m", "newer CI run")
+            newer = git("rev-parse", "HEAD")
+            git("tag", "v0.1.2-rc.1")
+            git("checkout", "--detach", older)
+            self.assertEqual(newer_tag(), "")
+
+            git("tag", "-am", "newer stable release", "v0.1.2", newer)
+            self.assertEqual(newer_tag(), "v0.1.2")
+
+            git("checkout", "--detach", newer)
+            self.assertEqual(newer_tag(), "")
 
     def test_invalid_baselines_fail(self):
         for version in ["v1.0.0", "1.0", "01.0.0", "1.0.0-beta"]:
