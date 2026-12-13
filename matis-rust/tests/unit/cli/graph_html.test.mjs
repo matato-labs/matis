@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { Projection } from '../../../src/matis/cli/graph_html/projection.js';
+import { Projection, measurementRows } from '../../../src/matis/cli/graph_html/projection.js';
 
 const graph = new Projection({
   nodes: [
@@ -33,4 +33,10 @@ test('keep disconnected files but do not follow a boundary or show outside calle
   assert.deepEqual(file.items, [{ id: 3, label: 'total' }, { id: 6, label: 'price', outside: true }]);
   assert.deepEqual(file.links, [{ from: 3, to: 6, count: 2, kinds: { CALLS: 2 } }]);
   assert.deepEqual(graph.project(8), { items: [], links: [] });
+});
+
+test('show nested try/catch counts when the analyzer supplies them', () => {
+  assert.deepEqual(measurementRows({ nestedTryCatches: 2 }), [['Nested try/catch', 2]]);
+  assert.deepEqual(measurementRows({ nestedTryCatches: 0 }), [['Nested try/catch', 0]]);
+  assert.deepEqual(measurementRows({}), []);
 });

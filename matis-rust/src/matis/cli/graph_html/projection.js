@@ -1,3 +1,21 @@
+const labels = {
+  lineCount: 'Lines', parameterCount: 'Parameters', functionCount: 'Functions',
+  measuredFunctionCount: 'Measured functions', weightedComplexitySum: 'Total weighted complexity',
+  cyclomaticComplexity: 'Cyclomatic complexity', weightedComplexity: 'Weighted complexity',
+  nestedDecisionPenalty: 'Nesting penalty', nestedLoops: 'Nested loops',
+  nestedTryCatches: 'Nested try/catch', maxDecisionDepth: 'Decision depth',
+  fanIn: 'Fan-in', fanOut: 'Fan-out', transitiveChangeImpact: 'Change impact', instability: 'Instability',
+};
+
+export function measurementRows(measurements) {
+  return Object.entries(labels)
+    .filter(([key]) => Object.hasOwn(measurements, key))
+    .map(([key, label]) => {
+      const value = measurements[key];
+      return [label, value == null ? 'N/A' : +value.toFixed(3)];
+    });
+}
+
 // The exported data has numeric node IDs. Parent and edge lookups never use
 // repository-controlled strings as object keys.
 export class Projection {

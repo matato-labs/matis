@@ -83,19 +83,10 @@ function list() {
   }
   if (!items.childElementCount) items.append(el('p', term ? 'No matching items.' : 'No items in this scope.'));
 }
-const labels = {
-  lineCount: 'Lines', parameterCount: 'Parameters', functionCount: 'Functions',
-  measuredFunctionCount: 'Measured functions', weightedComplexitySum: 'Total weighted complexity',
-  cyclomaticComplexity: 'Cyclomatic complexity', weightedComplexity: 'Weighted complexity',
-  nestedDecisionPenalty: 'Nesting penalty', nestedLoops: 'Nested loops', maxDecisionDepth: 'Decision depth',
-  fanIn: 'Fan-in', fanOut: 'Fan-out', transitiveChangeImpact: 'Change impact', instability: 'Instability',
-};
 function metrics(node) {
   const table = el('dl');
-  for (const [key,label] of Object.entries(labels)) {
-    if (!(key in node.metrics)) continue;
-    const value = node.metrics[key];
-    table.append(el('dt', label), el('dd', value == null ? 'N/A' : +value.toFixed(3)));
+  for (const [label, value] of measurementRows(node.metrics)) {
+    table.append(el('dt', label), el('dd', value));
   }
   details.append(el('h3', 'Measurements'), table, el('small', 'Dependency metrics include tests and type-only dependencies.'));
 }
