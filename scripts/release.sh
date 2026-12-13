@@ -19,17 +19,15 @@ Optional debugging commands:
 
 Native builds only, on the matching distro and native architecture.
 Build Ubuntu on the oldest supported Ubuntu release; binaries require that
-release's system libraries. Requires Rust, Bun, Python 3.11+, Git, authenticated
+release's system libraries. Requires Rust, Python 3.11+, Git, authenticated
 gh, and dpkg-deb on Ubuntu or makepkg on Arch (run as a normal user).
 No new application dependencies are installed by this script.
-Dashboard dependencies are installed with bun install --no-save.
 version uses existing stable tags and the Cargo baseline, without editing files.
 status checks the exact HEAD target and reports missing, draft, or published.
 build stamps Cargo files in a temporary source copy, not the working tree.
 Output: artifacts/matis-<version>-ubuntu.deb OR -arch.pkg.tar.zst.
-Packages install matis, matis-migrate, matis-ui and an application launcher.
-The native matis-ui executable serves the dashboard on loopback port 43127
-and opens the default browser. It runs until stopped; port must be free.
+Packages install matis and matis-migrate. Use matis graph html --open to
+explore a local folder in the default browser. No background server is needed.
 publish requires a pushed source commit. It creates or resumes a draft
 v<version>, uploads one package, checks the exact remote asset set, then
 publishes. It refuses changes to published releases. No Actions storage.
@@ -65,21 +63,14 @@ build() {
     python3 scripts/releaseVersion.py stamp "$version"
     cargo build --manifest-path matis-rust/Cargo.toml --target-dir matis-rust/target --release --locked --bins >&2
     [[ $(matis-rust/target/release/matis --version) == "matis $version" ]] || fail 'Binary version mismatch'
-    cd dashboard
-    bun install --no-save >&2
-    bun run build >&2
   )
   package="$stage/root"
-  mkdir -p "$package/usr/"{bin,lib/matis,share/applications,share/licenses/matis,share/pixmaps}
+  mkdir -p "$package/usr/"{bin,share/licenses/matis}
   cp "$stage/source/matis-rust/target/release/"{matis,matis-migrate} "$package/usr/bin/"
-  cp -R "$stage/source/dashboard/.output" "$package/usr/lib/matis/dashboard"
-  bun build scripts/desktop.ts --compile --outfile "$package/usr/bin/matis-ui" >&2
   cp LICENSE "$package/usr/share/licenses/matis/"
-  cp dashboard/public/logo.png "$package/usr/share/pixmaps/matis.png"
-  cp scripts/matis.desktop "$package/usr/share/applications/"
   if [[ $platform == ubuntu ]]; then
     mkdir -p "$package/DEBIAN"
-    printf 'Package: matis\nVersion: %s\nArchitecture: %s\nMaintainer: Matis maintainers\nDepends: libc6, libgcc-s1, xdg-utils\nDescription: Matis CLI and desktop dashboard\n' "$version" "$(dpkg --print-architecture)" > "$package/DEBIAN/control"
+    printf 'Package: matis\nVersion: %s\nArchitecture: %s\nMaintainer: Matis maintainers\nDepends: libc6, libgcc-s1, xdg-utils\nDescription: Matis CLI and offline dependency graph viewer\n' "$version" "$(dpkg --print-architecture)" > "$package/DEBIAN/control"
     output="matis-$version-ubuntu.deb"
     dpkg-deb --root-owner-group --build "$package" "$stage/$output" >&2
   else
@@ -87,7 +78,7 @@ build() {
 pkgname=matis
 pkgver=$version
 pkgrel=1
-pkgdesc='Matis CLI and desktop dashboard'
+pkgdesc='Matis CLI and offline dependency graph viewer'
 arch=('$(uname -m)')
 license=('MIT')
 depends=('glibc' 'gcc-libs' 'xdg-utils')

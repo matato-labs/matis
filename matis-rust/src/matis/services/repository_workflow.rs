@@ -75,6 +75,24 @@ impl RepositoryWorkflow {
             .ok_or_else(|| RepositoryError::new("Repository has no indexed graph; run matis index first", 409))?;
         crate::metrics::report::build_report(&facts)
     }
+    /// Load only the graph viewer inputs together, without reading the working tree.
+    pub(crate) fn viewer_graph(&mut self, project: crate::domain::navigation::ProjectSelector<'_>) -> Result<Value> {
+        self.transaction(|s| {
+            let (id, _) = s.repository.select(project)?;
+            let revision =
+                s.graph.revisions.get(&id)?.ok_or_else(|| {
+                    RepositoryError::new("Repository has no indexed graph; run matis index first", 409)
+                })?;
+            let mut nodes = s.graph.nodes.all(&id)?;
+            let mut metrics = s.graph.metrics.all(&id)?;
+            for node in &mut nodes {
+                let key = node["stableKey"].as_str().unwrap();
+                node["properties"] = metrics.remove(key).unwrap_or_default();
+            }
+            Ok(serde_json::json!({"nodes":nodes, "edges":s.graph.relationships.all(&id)?,
+                "graphRevision":revision.graph_revision}))
+        })
+    }
     /// Build a report for the sole registration at the resolved local folder, ignoring URL registrations.
     /// Return an error for no match or an ambiguous match. Do not read source files.
     pub fn saved_folder_report(&mut self, root: &Path) -> Result<Value> {

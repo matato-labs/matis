@@ -2,6 +2,7 @@
 
 pub mod commands;
 pub mod graph;
+mod graph_html;
 pub mod graph_options;
 #[cfg(test)]
 #[path = "../../../tests/unit/cli/graph_options_tests.rs"]

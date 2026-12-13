@@ -63,8 +63,8 @@ pub fn cli() -> Command {
         .subcommand(graph())
 }
 fn graph() -> Command {
-    command("graph", "Read an indexed graph as JSON")
-        .long_about("Read an indexed graph as JSON; unresolved targets are not classified as external. Stable keys retain their indexed spelling.")
+    command("graph", "Explore a graph offline or query an indexed graph")
+        .long_about("Export an interactive HTML graph or read an indexed graph as JSON; unresolved targets are not classified as external. Stable keys retain their indexed spelling.")
         .subcommand_required(true)
         .arg_required_else_help(true)
         .arg(value(
@@ -72,6 +72,13 @@ fn graph() -> Command {
             "Registered project name or ID; defaults to the indexed folder containing the current directory",
         ))
         .arg(value("revision", "Expected graphRevision; reject a stale graph"))
+        .subcommand(
+            command("html", "Write a self-contained, interactive dependency graph")
+                .arg(folder())
+                .arg(flag("saved", "Use the indexed folder snapshot instead of reading source files"))
+                .arg(value("output", "HTML file to create or replace").short('o').default_value("matis.graph.html"))
+                .arg(flag("open", "Open the completed file in the default browser")),
+        )
         .subcommand(command("overview", "Print graph counts and bounded root nodes"))
         .subcommand(
             command("find", "Find nodes by name, path, or stable key")
