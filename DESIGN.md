@@ -42,7 +42,7 @@ Ignored files and unresolved dependencies cannot produce a finding. This reposit
 
 ## Offline graph viewer
 
-A light workspace for engineers mapping unfamiliar code at their desk. Restrained color: plum-tinted neutrals with a muted plum accent for actions, selection, and graph structure.
+The graph uses the Matato SDLC palette and follows the browser’s light or dark color preference. Blue highlights actions, selection, and graph structure against neutral surfaces.
 
 System sans typography, monospace only for CLI commands and signatures. Rounded controls. Thin borders separate regions; graph nodes use soft 12px corners.
 
