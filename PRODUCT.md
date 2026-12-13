@@ -14,7 +14,7 @@ Export a self-contained HTML graph from current sources or a saved SQLite snapsh
 
 ## Personality
 
-Friendly, calm, precise. Light surfaces, muted plum accents, rounded controls, and familiar navigation. The graph is the main workspace, not a decorative dashboard.
+Friendly, calm, precise. Light and dark surfaces, blue accents, rounded controls, and familiar navigation. The graph is the main workspace, not a decorative dashboard.
 
 ## Principles
 
