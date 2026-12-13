@@ -15,8 +15,7 @@ Use code samples and snapshot tests to cover language features without many sepa
 Run commands from the repository root. Run only checks for changed components and affected consumers.
 
 - For importer changes (`matis-rust/`), run the Rust checks.
-- For dashboard changes (`dashboard/`), run the dashboard checks.
-- For shared schemas, output contracts, fixtures, or migrations, run both sets of checks when both components are affected. Dashboard integration tests build and use the Rust importer.
+- For offline graph changes, run the Rust and browser projection checks. This includes changes to the embedded data contract.
 - For build, dependency, or CI changes, run checks for the affected components.
 - For documentation-only changes, check text and command accuracy. Do not run runtime suites or Matis analysis.
 
@@ -54,20 +53,19 @@ matis-rust/target/release/matis mutations run --folder . --target complexity,par
 
 Replace the example targets with relevant targets. `--target` accepts comma-separated names or `all`. Omit it for interactive selection; non-interactive runs must pass it explicitly. Use `--target all` only when requested or when a broad audit is justified. Mutation targets run Rust tests. They do not replace the component checks or whole-project Matis analysis.
 
-## Dashboard
+## Offline graph viewer
 
-Requires Bun and the Rust toolchain. Test setup builds the Rust CLI and a test-only artifact helper once per test process.
+The viewer is part of the Rust binary. Run the projection tests with Node 24 (no package install):
 
 ```sh
-(cd dashboard && bun run build)
-(cd dashboard && bun test)
-(cd dashboard && bun run typecheck)
-(cd dashboard && bun lint --fix)
+node --test matis-rust/tests/unit/cli/graph_html.test.mjs
 ```
+
+For browser checks, generate a file with `matis graph html -f <sample> -o <temporary-directory>/index.html`. See `docs/graph.md`.
 
 # Matis
 
-For executable changes, run Matis once against the entire repository, not just changed files. Skip this for documentation-only changes. The dashboard uses separate TypeScript checks and is excluded by `.matisignore`.
+For executable changes, run Matis once against the entire repository, not just changed files. Skip this for documentation-only changes.
 
 ```sh
 cargo run --manifest-path matis-rust/Cargo.toml --locked --bin matis -- check --f .

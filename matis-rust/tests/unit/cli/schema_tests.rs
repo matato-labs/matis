@@ -28,6 +28,7 @@ fn all_commands_offer_generated_help() {
         "mutations",
         "mutations run",
         "graph",
+        "graph html",
         "graph overview",
         "graph find",
         "graph show",

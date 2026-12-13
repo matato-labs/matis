@@ -38,14 +38,14 @@ Each rule requires nonempty `from` and `to` lists of case-sensitive, repository-
 
 Only direct, resolved relationships between different analyzed files count. Imports (including type-only imports), calls, references, and inheritance count; containment does not. The example permits UI → service → storage unless UI also depends directly on storage. Each violated rule reports the source and target file once per pair, with the earliest known source line if available. Findings fail the check in CI.
 
-Ignored files and unresolved dependencies cannot produce a finding. This repository enables the rules for Rust boundaries; the dashboard stays excluded by `.matisignore`. The existing repository ownership tests still enforce constraints that a file dependency graph cannot express.
+Ignored files and unresolved dependencies cannot produce a finding. This repository enables the rules for Rust boundaries. The existing repository ownership tests still enforce constraints that a file dependency graph cannot express.
 
-## Dashboard
+## Offline graph viewer
 
-A light workspace for engineers mapping unfamiliar code at their desk. Restrained color: plum-tinted neutrals with a muted plum accent for actions, selection, and graph structure. Small green dots signal an imported snapshot, not an automatically current index.
+A light workspace for engineers mapping unfamiliar code at their desk. Restrained color: plum-tinted neutrals with a muted plum accent for actions, selection, and graph structure.
 
-System sans typography, monospace only for CLI commands and signatures. Rounded shadcn buttons, inputs, and badges. Repository rows instead of repeated cards. Thin borders separate regions; graph nodes use soft 12px corners.
+System sans typography, monospace only for CLI commands and signatures. Rounded controls. Thin borders separate regions; graph nodes use soft 12px corners.
 
 The graph workspace has full path breadcrumbs above a large canvas with a searchable right-hand contents list. Folders navigate at any depth; single-child folder chains use compact path labels. Selecting an item replaces the list with connections and source details. Conventional test files stay hidden. Outgoing dependencies outside the current scope use dashed outlines and explicit Outside scope labels. Outside-repository references and outside-scope test dependencies are excluded. Indexed boundary folders/files can be explored, and boundary functions navigate to their containing file with the function selected. On narrow screens the inspector stacks below the canvas. Motion is limited to state feedback and disabled with reduced-motion preferences.
 
-The `dashboard/src/styles.css` entry imports tokens and base styles from `dashboard/src/styles/base.css`, graph styles from `dashboard/src/styles/graph.css`, and responsive rules from `dashboard/src/styles/responsive.css`. Graph behavior lives in `dashboard/src/components/graph/`.
+The embedded template, CSS, graph projection, layout and interactions live in `matis-rust/src/matis/cli/graph_html/`. No server, separate frontend build or remote assets are required.

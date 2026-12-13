@@ -241,4 +241,4 @@ package-lock.json
 yarn.lock
 pnpm-lock.yaml
 /matis/coffee.json
-/dashboard/src/routeTree.gen.ts
+matis.graph.html

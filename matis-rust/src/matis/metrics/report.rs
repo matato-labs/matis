@@ -130,25 +130,29 @@ pub fn build_artifact_report(artifact: &Value) -> Result<Value> {
         }
     };
     let groups = cycles["groups"].as_array().ok_or_else(|| anyhow!("circularDependencies.groups must be an array"))?;
-    let views = build_dependency_views(nodes, edges);
-    let dependencies = LEVELS.iter().flat_map(|level| dependency_metrics(&views[level])).collect();
-    let files = file_summaries(nodes)?;
+    let measurements = measurements(nodes, edges)?;
     let count = |level: &str| nodes.iter().filter(|node| node["level"] == level).count();
     let diagnostics = artifact.get("diagnostics").cloned().unwrap_or_else(|| json!([]));
-    let mut ordered: Vec<_> = nodes.iter().collect();
-    ordered
-        .sort_by_key(|node| (node["path"].as_str().unwrap_or(""), node["startLine"].as_u64().unwrap_or(0), key(node)));
-    let measurements: Vec<_> = ordered
-        .into_iter()
-        .filter(|node| node["level"].as_str().is_some_and(|level| LEVELS.contains(&level)) || is_callable(node))
-        .map(|node| measurement(node, &dependencies, &files))
-        .collect();
     Ok(
         json!({"summary": {"files": count("file"), "modules": count("module"), "types": count("type"), "callables": count("callable"),
         "circularImportGroups": groups.len(), "parseErrors": diagnostics.as_array().ok_or_else(|| anyhow!("diagnostics must be an array"))?.len()},
         "nodes": measurements, "circularImports": cycle_measurements(groups, nodes)?, "diagnostics": diagnostics,
         "mutationCandidates": artifact.get("mutationCandidates").cloned().unwrap_or_else(|| json!([]))}),
     )
+}
+
+pub(crate) fn measurements(nodes: &[Value], edges: &[Value]) -> Result<Vec<Value>> {
+    let views = build_dependency_views(nodes, edges);
+    let dependencies = LEVELS.iter().flat_map(|level| dependency_metrics(&views[level])).collect();
+    let files = file_summaries(nodes)?;
+    let mut ordered: Vec<_> = nodes.iter().collect();
+    ordered
+        .sort_by_key(|node| (node["path"].as_str().unwrap_or(""), node["startLine"].as_u64().unwrap_or(0), key(node)));
+    Ok(ordered
+        .into_iter()
+        .filter(|node| node["level"].as_str().is_some_and(|level| LEVELS.contains(&level)) || is_callable(node))
+        .map(|node| measurement(node, &dependencies, &files))
+        .collect())
 }
 
 fn optional_array<'a>(value: &'a Value, field: &str) -> Result<Option<&'a Vec<Value>>> {

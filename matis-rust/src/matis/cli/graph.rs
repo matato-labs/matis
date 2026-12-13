@@ -17,6 +17,9 @@ use serde_json::Value;
 pub fn run(matches: &clap::ArgMatches) -> Result<i32> {
     let selection = Options::from_matches("graph", matches);
     let (command, matches) = matches.subcommand().expect("clap requires a graph command");
+    if command == "html" {
+        return super::graph_html::run(matches, &selection);
+    }
     let options = GraphOptions::from_matches(command, matches)?;
     emit(execute(options, &selection))
 }
