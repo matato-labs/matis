@@ -1,7 +1,7 @@
 const graph = JSON.parse($('#graph-data').textContent);
 const projection = new Projection(graph);
 const nodes = projection.nodes;
-let view, positions, selected;
+let view, selected;
 const search = $('input');
 const details = $('#details');
 document.title = `${graph.name} · Matis`;
@@ -39,22 +39,28 @@ function card(item) {
   const { id, label, outside } = item;
   const node = nodes[id];
   const box = el('div', '', outside ? 'node outside' : 'node');
-  const point = positions.get(id);
-  box.style.left = `${point.x - cardWidth / 2}px`;
-  box.style.top = `${point.y - cardHeight / 2}px`;
+  const point = bounds.positions.get(id);
+  box.style.left = `${point.x}px`;
+  box.style.top = `${point.y}px`;
   box.title = locationOf(node);
-  const pick = button('', () => select(id), `Inspect ${locationOf(node)} ${label}`);
+  box.onclick = () => select(id, false);
+  box.ondblclick = () => { if (actionFor(item)) explore(id); };
+  for (const side of ['top', 'left', 'bottom', 'right']) box.append(el('i', '', side));
+  const pick = button('', null, `Inspect ${locationOf(node)} ${label}`);
   pick.append(icon(node.level), el('b', label));
-  pick.onfocus = () => reveal(point);
+  pick.onfocus = () => { if (pick.matches(':focus-visible')) reveal(point); };
   box.append(pick);
   const action = actionFor(item);
   const footer = el('div', '', 'footer');
   if (outside) footer.append(el('small', 'Outside scope'));
   if (action) {
-    const go = button(outside ? 'Open' : action, () => explore(id), `${action} ${label}`);
+    const go = button(outside ? 'Open' : action, event => {
+      event.stopPropagation();
+      explore(id);
+    }, `${action} ${label}`);
     go.append(icon('arrow'));
     footer.append(go);
-  } else footer.append(el('small', `${node.kind} · line ${node.line ?? 'unknown'}`));
+  } else footer.append(el('small', node.kind));
   box.append(footer);
   item.element = box;
   return box;
@@ -113,7 +119,14 @@ function inspect(item, links) {
   metrics(node);
   back.focus({ preventScroll: true });
 }
-function select(id) {
+function highlightLinks(links, id) {
+  for (const link of links) {
+    const connected = link.from === id || link.to === id;
+    link.element.classList.toggle('active', connected);
+    link.element.classList.toggle('dim', id != null && !connected);
+  }
+}
+function select(id, focus = true) {
   selected = id;
   const active = view.links.filter(link => link.from === id || link.to === id);
   const related = new Set(active.flatMap(link => [link.from, link.to]));
@@ -121,20 +134,18 @@ function select(id) {
     item.element.classList.toggle('selected', item.id === id);
     item.element.classList.toggle('dim', id != null && item.id !== id && !related.has(item.id));
   }
-  for (const link of view.links) {
-    link.element.classList.toggle('dim', id != null && link.from !== id && link.to !== id);
-  }
+  highlightLinks(view.links, id);
   $('#contents').hidden = id != null;
   details.hidden = id == null;
   $('aside').scrollTop = 0;
   if (id == null) return search.focus({ preventScroll: true });
-  reveal(positions.get(id));
+  if (focus) reveal(bounds.positions.get(id));
   inspect(view.items.find(item => item.id === id), active);
 }
 function navigate(id, focus = null) {
   selected = null;
   view = projection.project(id);
-  positions = layout(view);
+  bounds = layout(view);
   const nav = $('nav');
   nav.replaceChildren(button(graph.name, () => navigate(null)));
   for (const part of projection.trail(id)) nav.append(el('span', '/'), button(nodes[part].name, () => navigate(part)));
@@ -143,7 +154,7 @@ function navigate(id, focus = null) {
   const cards = $('#cards');
   cards.replaceChildren();
   for (const item of view.items) cards.append(card(item));
-  drawLinks(view.links, positions);
+  drawLinks(view.links);
   $('#empty').hidden = !!view.items.length;
   $('#empty').textContent = nodes[id]?.level === 'file' ? 'No functions indexed in this file.' : 'No visible files in this scope.';
   $('#count').textContent = view.items.length;
@@ -153,7 +164,10 @@ function navigate(id, focus = null) {
   search.value = '';
   list();
   fit();
-  if (focus != null) select(focus);
+  if (focus != null) {
+    reveal(bounds.positions.get(focus), true);
+    select(focus, false);
+  }
 }
 search.oninput = list;
 document.onkeydown = event => {

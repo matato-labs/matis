@@ -18,6 +18,6 @@ Open the HTML file directly in a browser with JavaScript enabled. No server, net
 
 Select a card or a search result to inspect connections and measurements. Choose **Explore folder** or **Explore file** to drill down. Breadcrumbs include intermediate directories even when a card combines single-child folders. Drag the canvas to pan, use the wheel or zoom controls, and choose **Fit graph** to reset the view. **All items** or Escape returns to the list.
 
-Arrows point from a user of a dependency to that dependency. Numbers count relationships, not distinct files. Dashed cards show outgoing dependencies outside the current scope. Open a dashed card to navigate there. Unconnected items remain visible. Missing edges do not prove that code is unused.
+Arrows point from a user of a dependency to that dependency. The inspector shows relationship counts. Arrows share routes through the gaps between cards. Select a card to highlight its connections. Dashed cards show outgoing dependencies outside the current scope. Open a dashed card to navigate there. Unconnected items remain visible. Missing edges do not prove that code is unused.
 
 The viewer hides conventional test files and excludes unresolved targets. Dependency measurements use the full graph, including tests and type-only dependencies. A file's total weighted complexity covers measured functions and methods only. Use `matis report` for repository-wide measurements and `matis check` to enforce limits.

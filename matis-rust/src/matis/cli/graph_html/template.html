@@ -17,10 +17,20 @@
 <header><strong><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 8v4M5 16v-4h14v4"/><rect x="9" y="2" width="6" height="6" rx="1"/><rect x="2" y="16" width="6" height="6" rx="1"/><rect x="16" y="16" width="6" height="6" rx="1"/></svg>Matis</strong><nav aria-label="Graph path"></nav></header>
 <main>
 <section aria-label="Dependency graph">
-<div id="viewport"><div id="world"><svg id="links" aria-hidden="true"><defs><marker id="tip" orient="auto" markerWidth="7" markerHeight="8" refX="6" refY="4"><path d="M0 0L7 4L0 8Z"/></marker></defs><g></g></svg><div id="cards"></div></div></div>
+<div id="viewport"><div id="world">
+<svg id="links" aria-hidden="true">
+<defs>
+<marker id="tip" orient="auto" markerWidth="7" markerHeight="7" refX="7" refY="3.5"><path d="M0 0L7 3.5L0 7Z"/></marker>
+<marker id="active-tip" orient="auto" markerWidth="7" markerHeight="7" refX="7" refY="3.5"><path d="M0 0L7 3.5L0 7Z"/></marker>
+</defs>
+<g></g></svg>
+<div id="cards"></div></div></div>
 <p id="empty" hidden></p>
-<div class="tools"><button id="minus" aria-label="Zoom out">−</button><output id="scale"></output><button id="plus" aria-label="Zoom in">+</button><button id="fit">Fit graph</button></div>
-<span class="legend">Source <svg aria-hidden="true"><use href="#arrow"/></svg> dependency</span>
+<div class="tools">
+<button id="plus" aria-label="Zoom in" title="Zoom in"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 12h16M12 4v16"/></svg></button>
+<button id="minus" aria-label="Zoom out" title="Zoom out"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 12h16"/></svg></button>
+<button id="fit" aria-label="Fit graph" title="Fit graph"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 9V3h6m6 0h6v6m0 6v6h-6m-6 0H3v-6"/></svg></button>
+</div>
 </section>
 <aside aria-label="Graph inspector">
 <div id="contents"><h2>In this view <span id="count"></span></h2><input type="search" placeholder="Find a folder, file or function" aria-label="Find in this view"><div id="items"></div></div>
@@ -31,6 +41,7 @@
 <script type="module">
 const $ = selector => document.querySelector(selector);
 {projection}
+{layout}
 {canvas}
 {viewer}
 </script>

@@ -20,6 +20,7 @@ pub(super) fn run(args: &clap::ArgMatches, selection: &Options) -> Result<i32> {
         style = include_str!("graph_html/graph.css"),
         data = serde_json::to_string(&data)?.replace('<', "\\u003c"),
         projection = include_str!("graph_html/projection.js"),
+        layout = include_str!("graph_html/layout.js"),
         canvas = include_str!("graph_html/canvas.js"),
         viewer = include_str!("graph_html/viewer.js")
     )?;
