@@ -193,35 +193,42 @@ Analyze the entire project. Do not treat passing checks as a substitute for test
 
 Agents use the same CLI; no native agent plugin or MCP server is provided.
 
-## Contribute
+<a id="contribute"></a>
 
-Keep changes focused, add regression tests for analyzer behavior, and open a pull request against `main`.
+## Development
 
-`matis-rust/src/matis/` separates parsing, metrics/configured checks, domain contracts, CLI, services, and persistence. `dashboard/` contains the Bun/React UI and server routes. Rust owns database migrations; Bun reads normalized graph facts and registers repositories in the shared database.
+Start at the checkout root with stable Rust, Cargo, rustfmt and Clippy. Use Node 24 for offline viewer tests. Follow [AGENTS.md](AGENTS.md) for the checks that apply to your change. For documentation alone, verify text, links and commands against source. Skip runtime suites and Matis analysis.
 
-From the repository root:
+### Find the change point
+
+- For CLI flags, start with the [command schema](matis-rust/src/matis/cli/schema.rs). Test the parser directly.
+- For language extraction, extend [Tree-sitter queries](matis-rust/src/matis/parsing/queries/) first. Use adapters for normalization or semantics that queries cannot express.
+- For a check, review [configuration](matis-rust/src/matis/metrics/config.rs) and [finding generation](matis-rust/src/matis/metrics/check.rs). Update [fix guidance](docs/check-fixes.md) if needed.
+- For storage changes, follow [service ownership](docs/architecture.md). Register SQL revisions in the [migration module](matis-rust/src/matis/persistence/migrations/mod.rs). Test with a disposable database.
+
+### Test a Rust change
+
+Put isolated tests in [unit](matis-rust/tests/unit/) and real filesystem, process and database contracts in [integration](matis-rust/tests/integration/). Keep intentional violations in [language samples](matis-rust/tests/code_samples/). Review [snapshot changes](matis-rust/tests/snapshots/) against the expected behavior.
+
+Run the fast suite while editing:
 
 ```sh
-(cd dashboard && bun install)
+cargo test --manifest-path matis-rust/Cargo.toml --locked --lib --test unit -- --skip integration_tests
+```
 
+Before submitting executable changes, run the full checks:
+
+```sh
 cargo test --manifest-path matis-rust/Cargo.toml --locked --all-targets
 cargo build --manifest-path matis-rust/Cargo.toml --release --locked --bins
 cargo fmt --manifest-path matis-rust/Cargo.toml --check
 cargo clippy --manifest-path matis-rust/Cargo.toml --locked --all-targets -- -D warnings
-(cd dashboard && bun run build)
-(cd dashboard && bun test)
-(cd dashboard && bun run typecheck)
-(cd dashboard && bun lint --fix)
-matis-rust/target/release/matis report -f .
-matis-rust/target/release/matis check -f .
+cargo run --manifest-path matis-rust/Cargo.toml --locked --bin matis -- check --f .
 ```
 
-Rust tests run in parallel by default. Tests must isolate files, databases, and ports. Dashboard integration tests require Cargo and build the Rust CLI plus a test-only artifact helper once per test process.
+Expect all commands to exit 0. The full suite includes private integration tests that `--test integration` alone misses. For viewer or embedded graph changes, also run `node --test matis-rust/tests/unit/cli/graph_html.test.mjs` and inspect a [temporary HTML export](docs/graph.md) in a browser.
 
-CI runs Rust checks for `matis-rust/` changes and dashboard checks for changes to either `dashboard/` or `matis-rust/`. Component workflows also run when their own files change. Matis CI runs a full-project `matis check --f . --format json` on pushes and pull requests to `main`; its exit status enforces configured checks. `.matisignore` excludes dashboard sources, which have separate TypeScript checks. Architecture tests enforce persistence boundaries.
+### Bound an agent's work
 
-The dashboard uses TypeScript 7 for `tsc` via the `@typescript/native` alias, while ESLint uses the TypeScript 6 compatibility API via the `typescript` alias. This follows Microsoft's [side-by-side setup](https://devblogs.microsoft.com/typescript/announcing-typescript-7-0/#running-side-by-side-with-typescript-6.0) until typescript-eslint supports the new compiler API.
-
-Coffee samples in `matis-rust/tests/code_samples/` intentionally contain complexity/size/parameter violations and import cycles; do not simplify them or remove their reference-note ledgers. Tests compare graphs and reports with checked-in snapshots in `matis-rust/tests/snapshots/`. Review fixture and analyzer changes before updating snapshots. Python samples remain supported analysis inputs; the Python importer has been removed.
-
-For schema changes, update Rust persistence models and add a SQL revision in `matis-rust/src/matis/persistence/migrations/versions/`. Register the revision in `matis-rust/src/matis/persistence/migrations/mod.rs`, review it, and apply it with `matis-migrate`. Report security issues as described in [SECURITY.md](SECURITY.md).
+Run the whole-project check for executable changes. Do not relax limits, ignore files or rewrite snapshots just to pass. Report remaining failures. Ask before migrating shared data, replacing an index or executing configured test commands in an unfamiliar checkout. For [mutation testing](docs/mutation-testing.md), inspect [target definitions](matis.json) and select affected code and consumers only. Do not default to `--target all`.
+Keep changes focused. Submit pull requests against `main`. Report security issues as described in [SECURITY.md](SECURITY.md).

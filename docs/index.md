@@ -11,7 +11,6 @@ Matis analyzes local source files to measure code quality, trace dependencies an
 - [Save a graph, trace callers and read source excerpts](graph-queries.md).
 - [Check whether tests detect a change](mutation-testing.md).
 - [Diagnose missing files, stale results and failed commands](troubleshooting.md).
-- [Build and test a change to Matis](development.md).
 - [Find the service or repository that owns a change](architecture.md).
 
 ## Key terms
