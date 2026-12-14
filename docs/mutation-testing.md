@@ -40,6 +40,8 @@ matis mutations run -f . --target pricing --output pricing.jsonl
 
 Expect progress on stderr, a JSON summary on stdout, one result per line in `pricing.jsonl` and command logs in `pricing.jsonl.logs/`. A rerun can overwrite these files. Non-interactive runs require `--target`.
 
-For a `survived` comparison, test the equality case. For `killed`, check the log for an assertion failure rather than a build error. Review `timeout`, `error` and `unmapped` records separately. A successful process exit does not mean all mutations died.
+For a `survived` comparison, test the equality case. For `killed`, check the log for an assertion failure rather than a build error. Review `timeout` and `error` records separately. A successful process exit does not mean all mutations died.
+
+If a mutation appears in `matis mutations -f .` but not in `pricing.jsonl`, check its path against the `pricing` target's `sources`. The CLI skips unmatched paths before it generates mutations for the run. It does not write `unmapped` records for them.
 
 Matis restores the edited bytes after each mutation. After an interruption, inspect the working tree before continuing. Never discard unrelated changes. See the [runner contract](../matis-rust/MUTATION_RUNNER.md) for recovery limits and target selection.
