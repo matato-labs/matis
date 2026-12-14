@@ -14,6 +14,8 @@ matis graph html --saved -f . -o saved.html
 
 Open the HTML file directly in a browser with JavaScript enabled. No server, network connection or extension is required. The file contains repository-relative paths, names, locations, measurements and relationships. Treat it as project data when sharing. It does not embed full source files, mutation edits or database credentials.
 
+For JSON output and verified source excerpts, [query the saved graph](graph-queries.md).
+
 ## Navigation
 
 Select a card or a search result to inspect connections and measurements. Choose **Explore folder** or **Explore file** to drill down. Breadcrumbs include intermediate directories even when a card combines single-child folders. Drag the canvas to pan, use the wheel or zoom controls, and choose **Fit graph** to reset the view. **All items** or Escape returns to the list.

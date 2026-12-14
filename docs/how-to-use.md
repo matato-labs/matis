@@ -4,7 +4,7 @@ Use `matis report` to see what Matis measures. Use `matis check` to enforce the 
 
 ## 1. Measure the whole project
 
-[Install Matis](../README.md#install), then run these commands from your project root:
+[Install Matis](getting-started.md), then run these commands from your project root:
 
 ```sh
 matis report --folder .
@@ -113,7 +113,7 @@ The `analysis` check runs automatically; there is no limit to set. Use `helpLink
 
 ## 4. Make it part of code review
 
-Fix one issue at a time. For example, if a UI component accesses storage, move the operation behind the service interface, then run the UI and service tests. Rerun Matis to confirm the forbidden edge is gone and the change did not introduce other findings. If you need to trace callers before a refactor, use the [web UI](../README.md#web-ui) to explore incoming and outgoing dependencies.
+Fix one issue at a time. For example, if a UI component accesses storage, move the operation behind the service interface, then run the UI and service tests. Rerun Matis to confirm the forbidden edge is gone and the change did not introduce other findings. If you need to trace callers before a refactor, use the [offline graph](graph.md) to explore incoming and outgoing dependencies.
 
 Once the findings are under control, commit `matis.json` and run this command in CI after installing Matis:
 
@@ -123,4 +123,4 @@ matis check --folder . --format json
 
 Exit status `0` means the checks passed. Findings produce exit status `1`. Keep the command's exit status when saving or processing JSON in CI so a failed check still fails the job.
 
-Keep your normal tests and linters. Matis cannot enforce dependencies it does not resolve or prove that code behaves correctly. To see whether tests catch deliberate changes to behavior, use [targeted mutation testing](../matis-rust/MUTATION_RUNNER.md) after your regular tests pass.
+Keep your normal tests and linters. Matis cannot enforce dependencies it does not resolve or prove that code behaves correctly. To see whether tests catch deliberate changes to behavior, use [targeted mutation testing](mutation-testing.md) after your regular tests pass.
