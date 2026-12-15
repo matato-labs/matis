@@ -432,12 +432,30 @@ mod tests {
     fn syntax(source: &[u8]) -> Syntax {
         Syntax::new(&parsed("python", source), get_resolution_adapter("python"))
     }
-    #[test]
-    fn constructors_and_clones_defer_parsing_for_every_supported_grammar() {
-        // JSX files use the JavaScript grammar during discovery.
-        for language in crate::parsing::discovery::SUPPORTED_LANGUAGES.iter().copied().filter(|lang| *lang != "jsx") {
-            let syntax = Syntax::new(&parsed(language, b"x"), get_resolution_adapter(language));
-            let cloned = syntax.clone();
+    use cucumber::{gherkin::Step, given, then, when};
+    use std::sync::atomic::Ordering::Relaxed;
+
+    #[given("resolution syntax has a sample for every supported grammar")]
+    fn grammars(world: &mut crate::World) {
+        // Discovery uses the JavaScript grammar for JSX.
+        let samples = crate::parsing::discovery::SUPPORTED_LANGUAGES
+            .iter()
+            .copied()
+            .filter(|lang| *lang != "jsx")
+            .map(|language| Syntax::new(&parsed(language, b"x"), get_resolution_adapter(language)))
+            .collect::<Vec<_>>();
+        world.put(samples);
+    }
+
+    #[when("resolution syntax clones every unparsed sample")]
+    fn clones(world: &mut crate::World) {
+        let samples = world.take::<Vec<Syntax>>();
+        world.put(samples.into_iter().map(|s| (s.clone(), s)).collect::<Vec<_>>());
+    }
+
+    #[then("resolution syntax shares lazy trees, indexes and root handles across clones")]
+    fn shared(world: &mut crate::World) {
+        for (syntax, cloned) in world.get::<Vec<(Syntax, Syntax)>>() {
             assert!(syntax.cache.tree.get().is_none());
             assert!(syntax.cache.index.get().is_none());
             assert!(Arc::ptr_eq(&syntax.cache, &cloned.cache));
@@ -450,9 +468,50 @@ mod tests {
             assert_eq!(cloned.dereference(&reference), syntax.root());
         }
     }
-    #[test]
-    fn cached_declarations_and_members_share_the_same_tree_across_clones() {
-        let syntax = syntax(b"import sys\ndef f(value):\n return value\nservice.run = f\n");
+
+    #[given("resolution syntax reads this Python source")]
+    fn python(world: &mut crate::World, step: &Step) {
+        world.put(format!("{}\n", step.docstring.as_ref().unwrap().trim()).into_bytes());
+    }
+
+    #[given("resolution syntax reads a single Python identifier")]
+    fn single(world: &mut crate::World) {
+        world.put(b"x".to_vec());
+    }
+
+    #[given("resolution syntax reads a Python string with an invalid byte")]
+    fn invalid(world: &mut crate::World) {
+        world.put(b"value = '\xff'\n".to_vec());
+    }
+
+    #[given("resolution syntax reads 500 functions with a value parameter")]
+    fn functions(world: &mut crate::World) {
+        let source = (0..500).map(|index| format!("def f{index}(value):\n return value\n")).collect::<String>();
+        world.put(source.into_bytes());
+    }
+
+    #[given("resolution syntax also sees a Target class declaring value first")]
+    fn class(world: &mut crate::World) {
+        let mut source = b"class Target:\n value = 1\n".to_vec();
+        source.extend(world.take::<Vec<u8>>());
+        world.put(source);
+    }
+
+    #[when("resolution syntax loads the Python source")]
+    fn load(world: &mut crate::World) {
+        let syntax = syntax(world.get::<Vec<u8>>());
+        world.put(syntax);
+    }
+
+    #[when("resolution syntax indexes parsed Python declarations")]
+    fn declarations(world: &mut crate::World) {
+        let file = crate::parsing::parser::parse_file(parsed("python", world.get::<Vec<u8>>()).source).unwrap();
+        world.put(Syntax::new(&file, get_resolution_adapter("python")));
+    }
+
+    #[then("resolution syntax: declarations and imports share their cache with written members")]
+    fn cached_declarations_and_members_share_the_same_tree_across_clones(world: &mut crate::World) {
+        let syntax = world.get::<Syntax>();
         let declared = syntax.bindings();
         let imports = syntax.imports();
         let written = syntax.written_members();
@@ -466,11 +525,11 @@ mod tests {
         assert_eq!(declared, cloned.bindings());
         assert_eq!(imports, cloned.imports());
     }
-    #[test]
-    fn shadowing_filters_names_and_scope_ranges_before_restoring_nodes() {
-        use std::sync::atomic::Ordering::Relaxed;
-        let source = (0..500).map(|index| format!("def f{index}(value):\n return value\n")).collect::<String>();
-        let syntax = syntax(source.as_bytes());
+
+    #[then("resolution syntax: shadowing restores only the two nodes in the last function and none for misses")]
+    fn shadowing_filters_names_and_scope_ranges_before_restoring_nodes(world: &mut crate::World) {
+        let syntax = world.get::<Syntax>();
+        let source = std::str::from_utf8(&syntax.source).unwrap();
         let original: Vec<_> = syntax.nodes().into_iter().flat_map(|node| syntax.node_bindings(node)).collect();
         assert_eq!(syntax.bindings(), original);
         assert_eq!(syntax.binding_index().named("value").count(), 500);
@@ -483,16 +542,11 @@ mod tests {
         assert!(!syntax.shadowed("value", source.len(), &[]));
         assert_eq!(counter.load(Relaxed), 0);
     }
-    #[test]
-    fn class_rebinding_filters_names_and_declaration_ranges_before_restoring_nodes() {
-        use std::sync::atomic::Ordering::Relaxed;
-        let source = format!(
-            "class Target:\n value = 1\n{}",
-            (0..500).map(|index| format!("def f{index}(value):\n return value\n")).collect::<String>()
-        );
-        let file = crate::parsing::parser::parse_file(parsed("python", source.as_bytes()).source).unwrap();
-        let class = file.symbols.iter().find(|symbol| symbol.name == "Target").unwrap();
-        let syntax = Syntax::new(&file, get_resolution_adapter("python"));
+
+    #[then("resolution syntax: class rebinding restores one matching node and none for missing names")]
+    fn class_rebinding_filters_names_and_declaration_ranges_before_restoring_nodes(world: &mut crate::World) {
+        let syntax = world.get::<Syntax>();
+        let class = syntax.file.symbols.iter().find(|symbol| symbol.name == "Target").unwrap();
         assert_eq!(syntax.binding_index().named("value").count(), 501);
         let counter = &syntax.cache.dereferences;
         counter.store(0, Relaxed);
@@ -502,9 +556,10 @@ mod tests {
         assert!(!syntax.class_rebound(class, "missing"));
         assert_eq!(counter.load(Relaxed), 0);
     }
-    #[test]
-    fn bounded_walk_matches_full_named_walk_including_errors_and_boundaries() {
-        let syntax = syntax(b"def first(x):\n return x\ndef broken(:\n return f()\n");
+
+    #[then("resolution syntax: every bounded traversal matches the full traversal including empty ranges")]
+    fn bounded_walk_matches_full_named_walk_including_errors_and_boundaries(world: &mut crate::World) {
+        let syntax = world.get::<Syntax>();
         let nodes = syntax.nodes();
         let spans = nodes.iter().map(|node| (node.start_byte(), node.end_byte())).chain([
             (0, 0),
@@ -521,17 +576,19 @@ mod tests {
             assert_eq!(syntax.nodes_in(span), full, "{span:?}");
         }
     }
-    #[test]
-    fn replacement_decoding_and_exact_span_lookup() {
-        let syntax = syntax(b"value = '\xff'\n");
+
+    #[then("resolution syntax: invalid bytes become replacement characters and only the exact identifier span matches")]
+    fn replacement_decoding_and_exact_span_lookup(world: &mut crate::World) {
+        let syntax = world.get::<Syntax>();
         assert_eq!(syntax.source.as_slice(), "value = '\u{fffd}'\n".as_bytes());
         let identifier = syntax.nodes().into_iter().find(|n| n.kind() == "identifier").unwrap();
         assert_eq!(syntax.node(identifier.start_byte(), identifier.end_byte()), Some(identifier));
         assert!(syntax.node(identifier.start_byte(), identifier.end_byte() - 1).is_none());
     }
-    #[test]
-    fn stable_node_handles_preserve_duplicate_spans_across_clones() {
-        let syntax = syntax(b"x");
+
+    #[then("resolution syntax: the root handle survives cloning while exact lookup prefers the identifier")]
+    fn stable_node_handles_preserve_duplicate_spans_across_clones(world: &mut crate::World) {
+        let syntax = world.get::<Syntax>();
         let original = syntax.root().unwrap();
         let duplicates: Vec<_> = syntax.nodes().into_iter().filter(|node| node.byte_range() == (0..1)).collect();
         assert_eq!(duplicates.iter().map(|node| node.kind()).collect::<Vec<_>>(), ["module", "identifier"]);
@@ -543,9 +600,10 @@ mod tests {
         assert_eq!(clone.reference(restored).0, reference.0);
         assert_eq!(syntax.node(0, 1).unwrap().kind(), "identifier");
     }
-    #[test]
-    fn import_source_disambiguates_same_line_and_unknown_source_keeps_ambiguity() {
-        let syntax = syntax(b"import first; import second\n");
+
+    #[then("resolution syntax: only matching source selects a same-line import and missing lines restore no nodes")]
+    fn import_source_disambiguates_same_line_and_unknown_source_keeps_ambiguity(world: &mut crate::World) {
+        let syntax = world.get::<Syntax>();
         assert!(syntax.import_node(1, None).is_none());
         assert!(syntax.import_node(1, Some("import unknown")).is_none());
         assert_eq!(syntax.text(syntax.import_node(1, Some(" import first; ")).unwrap()), "import first");
@@ -557,9 +615,10 @@ mod tests {
         assert!(syntax.import_node(500, None).is_none());
         assert_eq!(syntax.cache.dereferences.load(std::sync::atomic::Ordering::Relaxed), 0);
     }
-    #[test]
-    fn nearest_parent_scope_and_half_open_visibility() {
-        let syntax = syntax(b"def outer():\n def inner(value):\n  return value\n");
+
+    #[then("resolution syntax: the inner function has a function parent and half-open parameter visibility")]
+    fn nearest_parent_scope_and_half_open_visibility(world: &mut crate::World) {
+        let syntax = world.get::<Syntax>();
         let inner = syntax.nodes().into_iter().filter(|n| n.kind() == "function_definition").nth(1).unwrap();
         let outer = syntax.scope(inner);
         assert_eq!(outer.kind(), "function_definition");
@@ -568,19 +627,19 @@ mod tests {
         assert!(syntax.shadowed("value", inner.end_byte() - 1, &[]));
         assert!(!syntax.shadowed("value", 0, &[]));
     }
-    #[test]
-    fn member_write_matching_removes_whitespace_and_keeps_full_name() {
-        let syntax = syntax(b"service . run = replacement\n");
+
+    #[then("resolution syntax: the write rebinds service.run but not service.runner")]
+    fn member_write_matching_removes_whitespace_and_keeps_full_name(world: &mut crate::World) {
+        let syntax = world.get::<Syntax>();
         assert!(syntax.member_rebound("service", "run"));
         assert!(!syntax.member_rebound("service", "runner"));
     }
-    #[test]
-    fn pattern_names_exclude_types_and_members() {
-        let source = b"def f(x: int, y=1):\n a.b = 1\n";
-        let mut parser = tree_sitter::Parser::new();
-        parser.set_language(&tree_sitter_language_pack::get_language("python").unwrap()).unwrap();
-        let tree = parser.parse(source, None).unwrap();
-        let nodes = walk(tree.root_node());
+
+    #[then("resolution syntax: only x and y bind names and the attribute binds none")]
+    fn pattern_names_exclude_types_and_members(world: &mut crate::World) {
+        let syntax = world.get::<Syntax>();
+        let source = syntax.source.as_slice();
+        let nodes = walk(syntax.root().unwrap());
         let parameters = nodes.iter().find(|n| n.kind() == "parameters").unwrap();
         assert_eq!(names(Some(*parameters), source), ["x".to_owned(), "y".to_owned()].into());
         let attribute = nodes.iter().find(|n| n.kind() == "attribute").unwrap();

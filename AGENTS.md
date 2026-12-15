@@ -4,9 +4,9 @@ Prefer Tree-sitter queries in `.scm` files under `matis-rust/src/matis/parsing/q
 
 # Rust CLI testing strategy
 
-Put isolated logic tests in `matis-rust/tests/unit/`, with folders that mirror `src/matis/`. Use in-memory records and fake boundary outputs. CLI option tests must call the parser directly, not start the binary or index a project. Keep small inline Rust unit tests beside their functions.
+Use cucumber-rs for all behavior outside language snapshots. Write user-visible rules in `matis-rust/tests/features/` and implement Given, When and Then steps in Rust. Reuse steps and parameterize examples. Keep one scenario's data in its own World. Do not wrap a test in one step.
 
-Put real process, filesystem, database, and pipeline contracts in `matis-rust/tests/integration/`. Module-private integration tests use `#[path]` and module names containing `integration_tests`, so the fast command can exclude them. Do not add that name to unit-test modules. The external integration tests share one test binary and common support helpers.
+Use `features/lib/` for private logic and `features/external/` for public APIs, CLI processes and external tools. Keep isolated steps in `tests/unit/`, real boundary steps in `tests/integration/`, and short private steps beside their functions. Use `#[cfg(test)]` and `#[path]` for private modules. Tag isolated scenarios `@fast`. Test CLI options through the parser without starting a process.
 
 Use code samples and snapshot tests to cover language features without many separate tests. Add new language features and metrics to the samples in `matis-rust/tests/code_samples/`. Keep the checked-in snapshots in `matis-rust/tests/snapshots/`. Python samples are analyzer inputs, not a Python importer.
 
@@ -21,13 +21,13 @@ Run commands from the repository root. Run only checks for changed components an
 
 ## Rust importer
 
-Use the fast suite during development. It excludes real integration contracts, not the full validation requirement:
+Use the fast Cucumber suite during development:
 
 ```sh
-cargo test --manifest-path matis-rust/Cargo.toml --locked --lib --test unit -- --skip integration_tests
+cargo test --manifest-path matis-rust/Cargo.toml --locked --lib --test bdd -- --tags @fast
 ```
 
-For one layer, use a library filter such as `--lib cli::` or `--lib parsing::`. For integration tests, use `--test integration` and an optional filter such as `services::`. Database and process tests that need private APIs remain in the library test binary; `--test integration` alone does not run every integration test.
+Use `--lib -- --tags @resolution` for private resolution scenarios, `--test bdd -- --tags @metrics` for public metrics scenarios, and `--test snapshots` for language snapshots. The full suite needs Node 24, Git, and Python 3.11 or later. See `TEST_PERFORMANCE.md`.
 
 Run all checks before completion:
 
@@ -58,7 +58,7 @@ Replace the example targets with relevant targets. `--target` accepts comma-sepa
 The viewer is part of the Rust binary. Run the projection tests with Node 24 (no package install):
 
 ```sh
-node --test matis-rust/tests/unit/cli/graph_html.test.mjs
+cargo test --manifest-path matis-rust/Cargo.toml --locked --test bdd -- --tags @viewer
 ```
 
 For browser checks, generate a file with `matis graph html -f <sample> -o <temporary-directory>/index.html`. See `docs/graph.md`.

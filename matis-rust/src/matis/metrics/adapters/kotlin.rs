@@ -135,14 +135,12 @@ pub fn import_key(ctx: &ImportBindings, request: &ImportRequest<'_>) -> Option<S
 mod tests {
     use super::*;
     use crate::syntax::walk;
+    use cucumber::{then, when};
 
-    #[test]
-    fn kotlin_parameters_preserve_unknown_implicit_inputs() {
-        let source =
-            b"fun f(a: Int, b: String = \"x\") {}\nval a = { x: Int, (y, z) -> x }\nval b = { -> 1 }\nval c = { it }\n";
-        let mut parser = tree_sitter::Parser::new();
-        parser.set_language(&tree_sitter_language_pack::get_language("kotlin").unwrap()).unwrap();
-        let tree = parser.parse(source, None).unwrap();
+    #[then("the Kotlin adapter distinguishes explicit, empty and implicit lambda inputs")]
+    fn inputs(world: &mut crate::World) {
+        let tree = world.get::<tree_sitter::Tree>();
+        let source = world.get::<(String, String)>().1.as_bytes();
         let function = walk(tree.root_node()).find(|n| n.kind() == "function_declaration").unwrap();
         assert_eq!(parameter_count(function, source), Some(2));
         let counts: Vec<_> = walk(tree.root_node())
@@ -152,35 +150,25 @@ mod tests {
         assert_eq!(counts, [Some(2), Some(0), None]);
     }
 
-    #[test]
-    fn import_and_alias_words_match_python_unicode() {
-        assert_eq!(import_path("\u{0301}import café.Type as Local"), "café.Type");
-        assert_eq!(import_path("import cafe\u{0301}.Type"), "cafe");
-        assert_eq!(import_path("éimport pkg.Type"), "éimport pkg.Type");
-        let cases = [
-            ("\u{0301}as Café", Some("Café")),
-            ("\u{200c}as Local", Some("Local")),
-            ("as A²", Some("A²")),
-            ("as Cafe\u{0301}", Some("Cafe")),
-            ("éas Local", None),
-            ("²as Local", None),
-            ("_as Local", None),
-        ];
-        for (source, expected) in cases {
-            assert_eq!(ALIAS.captures(source).and_then(|m| m.get(1)).map(|m| m.as_str()), expected, "{source}");
-        }
-    }
-
-    #[test]
-    fn else_if_and_write_targets_follow_grammar() {
-        let source = b"fun f(x: Int) { if (x > 0) {} else if (x < 0) {}\n!x\nx++\n}";
-        let mut parser = tree_sitter::Parser::new();
-        parser.set_language(&tree_sitter_language_pack::get_language("kotlin").unwrap()).unwrap();
-        let tree = parser.parse(source, None).unwrap();
+    #[then("the Kotlin adapter counts one alternative and only the increment writes x")]
+    fn writes(world: &mut crate::World) {
+        let tree = world.get::<tree_sitter::Tree>();
         assert_eq!(walk(tree.root_node()).filter(|n| alternative(*n)).count(), 1);
         let unary: Vec<_> = walk(tree.root_node())
             .filter(|n| ["prefix_expression", "postfix_expression"].contains(&n.kind()))
             .collect();
         assert_eq!(unary.iter().map(|n| write_target(*n).is_some()).collect::<Vec<_>>(), [false, true]);
+    }
+
+    #[when("the adapter determines the Kotlin import alias")]
+    fn alias(world: &mut crate::World) {
+        let input = world.get::<String>();
+        world.put(ALIAS.captures(input).map(|m| m[1].to_owned()).unwrap_or_default());
+    }
+
+    #[when("the adapter determines the Kotlin import path")]
+    fn path(world: &mut crate::World) {
+        let input = world.get::<String>();
+        world.put(import_path(input));
     }
 }

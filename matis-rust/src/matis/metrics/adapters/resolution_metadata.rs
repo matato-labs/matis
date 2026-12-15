@@ -257,10 +257,21 @@ impl ResolutionAdapter {
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[test]
-    fn language_aliases_share_immutable_policy_sets() {
-        let script = ResolutionAdapter { language: "javascript".into() };
-        let typescript = ResolutionAdapter { language: "tsx".into() };
+    use cucumber::{given, then, when};
+
+    #[given("the adapter supports JavaScript and TSX")]
+    fn policies_fixture(world: &mut crate::World) {
+        world.put(["javascript", "tsx"]);
+    }
+
+    #[when("the adapter loads assignment policies")]
+    fn policies_observe(world: &mut crate::World) {
+        world.put(world.get::<[&str; 2]>().map(|name| ResolutionAdapter { language: name.into() }));
+    }
+
+    #[then("the adapter shares script assignments and gives unknown languages block scope only")]
+    fn policies(world: &mut crate::World) {
+        let [script, typescript] = world.get::<[ResolutionAdapter; 2]>();
         assert!(std::ptr::eq(script.assignments(), typescript.assignments()));
         let generic = ResolutionAdapter { language: "unknown".into() };
         assert!(generic.assignments().is_empty());

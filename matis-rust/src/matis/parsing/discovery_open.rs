@@ -83,43 +83,85 @@ mod tests {
     use super::*;
     use std::os::unix::fs::symlink;
 
-    #[test]
-    fn resolved_file_and_parent_swaps_never_read_external_bytes() -> io::Result<()> {
-        let root = tempfile::tempdir()?;
-        let outside = tempfile::tempdir()?;
-        fs::create_dir(root.path().join("src"))?;
-        fs::write(root.path().join("src/main.py"), "internal")?;
-        fs::write(outside.path().join("main.py"), "external")?;
-        let pinned = SourceRoot::new(root.path())?;
+    use cucumber::{given, then, when};
+    struct Repository {
+        workspace: tempfile::TempDir,
+        root: PathBuf,
+        pinned: SourceRoot,
+        parent: File,
+    }
+
+    #[given("the source reader pins a repository and its source directory")]
+    fn pin(world: &mut crate::World) -> io::Result<()> {
+        let workspace = tempfile::tempdir()?;
+        let root = workspace.path().join("repo");
+        fs::create_dir_all(root.join("src"))?;
+        fs::write(root.join("main.py"), "internal")?;
+        fs::write(root.join("src/main.py"), "internal")?;
+        fs::write(workspace.path().join("main.py"), "external")?;
+        let pinned = SourceRoot::new(&root)?;
         let parent = open_relative(&pinned.descriptor, Path::new("src"), true)?;
-        fs::rename(root.path().join("src"), root.path().join("old"))?;
-        symlink(outside.path(), root.path().join("src"))?;
-        assert!(pinned.read_resolved(Path::new("src/main.py")).is_err());
-        assert!(pinned.read(&root.path().join("src/main.py"))?.is_none());
-        let mut file = open_child(&parent, Path::new("main.py"), false)?;
-        let mut text = String::new();
-        file.read_to_string(&mut text)?;
-        assert_eq!(text, "internal");
-        fs::remove_file(root.path().join("old/main.py"))?;
-        symlink(outside.path().join("main.py"), root.path().join("old/main.py"))?;
-        assert!(open_child(&parent, Path::new("main.py"), false).is_err());
-        assert!(pinned.read_resolved(Path::new("old/main.py")).is_err());
-        symlink("loop.py", root.path().join("loop.py"))?;
-        assert_eq!(pinned.read(&root.path().join("loop.py")).unwrap_err().raw_os_error(), Some(libc::ELOOP));
+        world.put(Repository { workspace, root, pinned, parent });
         Ok(())
     }
 
-    #[test]
-    fn root_descriptor_survives_root_replacement() -> io::Result<()> {
-        let parent = tempfile::tempdir()?;
-        let root = parent.path().join("repo");
-        fs::create_dir(&root)?;
-        fs::write(root.join("main.py"), "internal")?;
-        let pinned = SourceRoot::new(&root)?;
-        fs::rename(&root, parent.path().join("old"))?;
-        fs::create_dir(&root)?;
-        fs::write(root.join("main.py"), "replacement")?;
-        assert_eq!(pinned.read(&root.join("main.py"))?, Some(b"internal".to_vec()));
+    #[when("the source directory becomes an external alias")]
+    fn replace_dir(world: &mut crate::World) -> io::Result<()> {
+        let repo = world.get::<Repository>();
+        fs::rename(repo.root.join("src"), repo.root.join("old"))?;
+        symlink(repo.workspace.path(), repo.root.join("src"))
+    }
+
+    #[then("the source reader rejects the alias but the pinned directory still supplies internal bytes")]
+    fn safe_dir(world: &mut crate::World) -> io::Result<()> {
+        let repo = world.get::<Repository>();
+        assert!(repo.pinned.read_resolved(Path::new("src/main.py")).is_err());
+        assert!(repo.pinned.read(&repo.root.join("src/main.py"))?.is_none());
+        let mut file = open_child(&repo.parent, Path::new("main.py"), false)?;
+        let mut text = String::new();
+        file.read_to_string(&mut text)?;
+        assert_eq!(text, "internal");
+        Ok(())
+    }
+
+    #[when("the pinned source file becomes an external alias")]
+    fn replace_file(world: &mut crate::World) -> io::Result<()> {
+        let repo = world.get::<Repository>();
+        let file = repo.root.join("old/main.py");
+        fs::remove_file(&file)?;
+        symlink(repo.workspace.path().join("main.py"), file)
+    }
+
+    #[then("neither source descriptor follows the file alias")]
+    fn safe_file(world: &mut crate::World) {
+        let repo = world.get::<Repository>();
+        assert!(open_child(&repo.parent, Path::new("main.py"), false).is_err());
+        assert!(repo.pinned.read_resolved(Path::new("old/main.py")).is_err());
+    }
+
+    #[when("a source alias points to itself")]
+    fn cycle(world: &mut crate::World) -> io::Result<()> {
+        symlink("loop.py", world.get::<Repository>().root.join("loop.py"))
+    }
+
+    #[then("the source reader reports an alias loop")]
+    fn blocked(world: &mut crate::World) {
+        let repo = world.get::<Repository>();
+        assert_eq!(repo.pinned.read(&repo.root.join("loop.py")).unwrap_err().raw_os_error(), Some(libc::ELOOP));
+    }
+
+    #[when("another repository replaces the pinned source root")]
+    fn replace_root(world: &mut crate::World) -> io::Result<()> {
+        let repo = world.get::<Repository>();
+        fs::rename(&repo.root, repo.workspace.path().join("old"))?;
+        fs::create_dir(&repo.root)?;
+        fs::write(repo.root.join("main.py"), "replacement")
+    }
+
+    #[then("the source reader still reads the original file")]
+    fn original(world: &mut crate::World) -> io::Result<()> {
+        let repo = world.get::<Repository>();
+        assert_eq!(repo.pinned.read(&repo.root.join("main.py"))?, Some(b"internal".to_vec()));
         Ok(())
     }
 }

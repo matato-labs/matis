@@ -1,6 +1,7 @@
 #[path = "architecture/ownership.rs"]
 mod ownership;
 
+use cucumber::{given, then, when};
 use std::{
     collections::BTreeSet,
     fs,
@@ -64,18 +65,31 @@ fn assert_factory_reexports(source: &str) {
     }
 }
 
-#[test]
-fn storage_construction_stays_in_bootstrap() {
+struct Sources(Vec<(PathBuf, String)>);
+
+#[given("the architecture review includes all Matis Rust modules")]
+fn sources(world: &mut crate::World) {
     let native = root();
-    for file in source_files(&native) {
-        let relative = file.strip_prefix(&native).unwrap();
+    let files = source_files(&native)
+        .into_iter()
+        .map(|file| {
+            let relative = file.strip_prefix(&native).unwrap().to_owned();
+            (relative, fs::read_to_string(file).unwrap())
+        })
+        .collect();
+    world.put(Sources(files));
+}
+
+#[then("the architecture permits only bootstrap to compose storage and factories to reexport it")]
+fn storage_construction(world: &mut crate::World) {
+    for (file, source) in &world.get::<Sources>().0 {
+        let relative = file.as_path();
         // Bootstrap owns composition; persistence owns its internal storage calls.
         if relative == Path::new("bootstrap.rs") || relative.starts_with("persistence") {
             continue;
         }
-        let source = fs::read_to_string(&file).unwrap();
         if relative == Path::new("services/factories.rs") {
-            assert_factory_reexports(&source);
+            assert_factory_reexports(source);
             continue;
         }
         let forbidden: &[&str] = if relative.starts_with("services") {
@@ -83,77 +97,35 @@ fn storage_construction_stays_in_bootstrap() {
         } else {
             &["persistence"]
         };
-        let references = boundary_references(&source, forbidden);
+        let references = boundary_references(source, forbidden);
         assert!(references.is_empty(), "{} crosses the composition boundary: {references:?}", file.display());
     }
 }
 
-#[test]
-fn mutation_candidates_do_not_depend_on_graph_analysis() {
-    for (file, forbidden) in [
-        (
-            "mutations/candidates.rs",
-            &["indexer", "metrics", "parser", "artifact", "report", "services", "persistence", "bootstrap"][..],
-        ),
-        ("parsing/mutation_candidates.rs", &["mutations"][..]),
-        (
-            "cli/mutations.rs",
-            &[
-                "indexer",
-                "analyze_folder",
-                "analyze_repository",
-                "build_artifact_report",
-                "build_report",
-                "saved_folder_report",
-            ][..],
-        ),
-        (
-            "cli/mutation_run.rs",
-            &[
-                "indexer",
-                "analyze_folder",
-                "analyze_repository",
-                "build_artifact_report",
-                "build_report",
-                "saved_folder_report",
-            ][..],
-        ),
-    ] {
-        let source = fs::read_to_string(root().join(file)).unwrap();
-        let references = boundary_references(&source, forbidden);
-        assert!(references.is_empty(), "{file} adds unrelated analysis dependencies: {references:?}");
-    }
+#[given(expr = "the architecture review examines {word}")]
+fn module(world: &mut crate::World, file: String) {
+    world.put(fs::read_to_string(root().join(file)).unwrap());
 }
 
-#[test]
-fn boundary_detector_handles_nested_imports_aliases_types_and_spaced_calls() {
-    for source in [
-        "use crate::{persistence::{repositories::repository_store as store}, services};",
-        "pub use crate::bootstrap as composition;",
-        "fn f() { crate :: persistence :: repositories :: repository_store(None); }",
-        "type Store = crate::persistence::repositories::RepositoryStore;",
-    ] {
-        assert_eq!(boundary_references(source, &["persistence", "bootstrap"]).len(), 1, "{source}");
-    }
-    for source in [
-        "use crate::metrics as analysis;",
-        "use crate::parsing::{parser as extraction};",
-        "fn f() { crate::indexer::analyze_repository(root); }",
-        "use crate::services::repositories::analyze_folder as collect;",
-        "fn f() { service.saved_folder_report(root); }",
-    ] {
-        assert_eq!(
-            boundary_references(source, &["metrics", "parser", "indexer", "analyze_folder", "saved_folder_report"])
-                .len(),
-            1,
-            "{source}"
-        );
-    }
-    let source = r#"
-        // use crate::persistence::repositories;
-        pub mod persistence;
-        use crate::services::{/* persistence */ repositories};
-        fn f() { let _ = "crate::bootstrap::repository_service(None)"; }
-    "#;
-    assert!(boundary_references(source, &["persistence", "bootstrap"]).is_empty());
+#[given("the architecture review examines this Rust source")]
+fn snippet(world: &mut crate::World, step: &cucumber::gherkin::Step) {
+    world.put(step.docstring.clone().unwrap());
+}
+
+#[when(regex = r"^the architecture review checks for references to (.+)$")]
+fn scan(world: &mut crate::World, forbidden: String) {
+    let names: Vec<_> = forbidden.split_whitespace().collect();
+    let found: BTreeSet<String> =
+        boundary_references(world.get::<String>(), &names).into_iter().map(str::to_owned).collect();
+    world.put(found);
+}
+
+#[then("the architecture review finds no forbidden dependencies")]
+fn isolated(world: &mut crate::World) {
+    assert_eq!(world.get::<BTreeSet<String>>(), &BTreeSet::new());
+}
+
+#[then(expr = "the architecture review detects only {word}")]
+fn detected(world: &mut crate::World, name: String) {
+    assert_eq!(world.get::<BTreeSet<String>>(), &BTreeSet::from([name]));
 }

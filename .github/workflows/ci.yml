@@ -23,10 +23,6 @@ jobs:
       - uses: useblacksmith/checkout@v1 # v4
         with:
           persist-credentials: false
-      - uses: actions/setup-python@v5
-        with:
-          python-version: '3.12'
-      - run: python3 -m unittest discover -s scripts -p 'test_*.py'
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
         with:
@@ -55,7 +51,9 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '24'
-      - run: node --test matis-rust/tests/unit/cli/graph_html.test.mjs
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
       - run: cargo test --manifest-path matis-rust/Cargo.toml --locked --all-targets
       - run: cargo build --manifest-path matis-rust/Cargo.toml --release --locked --bins
 

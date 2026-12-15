@@ -8,6 +8,11 @@ license = "MIT"
 [lib]
 name = "matis"
 path = "src/matis/lib.rs"
+harness = false
+
+[[test]]
+name = "bdd"
+harness = false
 
 [[bin]]
 name = "matis"
@@ -42,3 +47,7 @@ url = "2"
 [profile.release]
 lto = "thin"
 strip = true
+
+[dev-dependencies]
+cucumber = "0.23"
+futures = "0.3"

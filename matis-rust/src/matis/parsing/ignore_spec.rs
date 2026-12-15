@@ -238,23 +238,36 @@ fn bracket_unit(characters: &[char], index: &mut usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[test]
-    fn file_matches_take_priority_over_directory_negations() -> Result<()> {
-        let spec = IgnoreSpec::new("a/**\n!a/\n!a/b.py")?;
-        assert_eq!(spec.check_file("a/"), Some(true));
-        assert_eq!(spec.check_file("a/b.py"), Some(false));
-        Ok(())
+    use cucumber::{given, then, when};
+    #[given(regex = r"^source ignore patterns are (.+)$")]
+    fn set_patterns(world: &mut crate::World, patterns: String) {
+        world.put(IgnoreSpec::new(&patterns.replace(' ', "\n")));
     }
-    fn assert_class((pattern, members, negated): (&str, &str, bool)) -> Result<()> {
-        let spec = IgnoreSpec::new(pattern)?;
-        for character in (32..127).filter_map(char::from_u32).filter(|c| *c != '/') {
-            let matches = spec.check_file(&format!("{character}.py")) == Some(true);
-            assert_eq!(matches, members.contains(character) != negated, "{pattern}: {character:?}");
-        }
-        Ok(())
+
+    #[then("source ignore pattern compilation fails")]
+    fn invalid(world: &mut crate::World) {
+        assert!(world.get::<Result<IgnoreSpec>>().is_err());
     }
-    #[test]
-    fn class_operators_match_pinned_pathspec_ascii_oracle() -> Result<()> {
+
+    #[when(regex = r"^source ignore rules inspect (.+)$")]
+    fn inspect(world: &mut crate::World, path: String) {
+        world.put(world.get::<Result<IgnoreSpec>>().as_ref().unwrap().check_file(&path));
+    }
+
+    #[then(regex = r"^source ignore decision is (ignored|included|undecided)$")]
+    fn decision(world: &mut crate::World, expected: String) {
+        assert_eq!(
+            *world.get::<Option<bool>>(),
+            match expected.as_str() {
+                "ignored" => Some(true),
+                "included" => Some(false),
+                _ => None,
+            }
+        );
+    }
+
+    #[when("source ignore rules check every printable ASCII filename against operator classes")]
+    fn classes(world: &mut crate::World) -> Result<()> {
         let cases = [
             ("[a-z--x].py", "-.0123456789:;<=>?@ABCDEFGHIJKLMNOPQRSTUVWXYZ[\\]^_`abcdefghijklmnopqrstuvwxyz", false),
             ("[a-z&&x].py", "&abcdefghijklmnopqrstuvwxyz", false),
@@ -268,17 +281,24 @@ mod tests {
             ("[a-c-].py", "-abc", false),
             ("[a^c].py", "^ac", false),
         ];
-        for case in cases {
-            assert_class(case)?;
+
+        let mut observations = Vec::new();
+        for (pattern, members, negated) in cases {
+            let spec = IgnoreSpec::new(pattern)?;
+            let filenames = (' '..='~').filter(|c| *c != '/');
+            observations.extend(filenames.map(|character| {
+                let matches = spec.check_file(&format!("{character}.py")) == Some(true);
+                (pattern, character, matches, members.contains(character) != negated)
+            }));
         }
+        world.put(observations);
         Ok(())
     }
-    #[test]
-    fn invalid_patterns_and_literal_brackets() -> Result<()> {
-        assert!(IgnoreSpec::new("!").is_err());
-        assert!(IgnoreSpec::new("bad\\").is_err());
-        assert_eq!(IgnoreSpec::new("[bad")?.check_file("[bad"), None);
-        assert_eq!(IgnoreSpec::new("[[]a.py")?.check_file("[a.py"), Some(true));
-        Ok(())
+
+    #[then("source ignore character classes agree with pathspec for ranges, punctuation and negation")]
+    fn oracle(world: &mut crate::World) {
+        for (pattern, character, matches, expected) in world.take::<Vec<(&str, char, bool, bool)>>() {
+            assert_eq!(matches, expected, "{pattern}: {character:?}");
+        }
     }
 }

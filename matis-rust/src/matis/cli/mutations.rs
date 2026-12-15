@@ -51,30 +51,34 @@ mod tests {
             .try_get_matches_from(["matis", "mutations"].into_iter().chain(args.iter().map(String::as_str)))?;
         Ok(Options::from_matches("mutations", matches.subcommand_matches("mutations").unwrap()))
     }
-    #[test]
-    fn help_tokens_are_values_only_when_consumed_by_options() {
-        let value = options(&["--folder".into(), "--help".into()]).unwrap();
-        assert_eq!(value.get("--folder", "."), "--help");
-        assert!(options(&["--".into(), "--help".into()]).is_err());
-        assert!(options(&["--help".into()]).is_err());
+    use cucumber::{then, when};
+    #[when(regex = r"^CLI parses mutations arguments (.+)$")]
+    fn parse(world: &mut crate::World, args: String) {
+        world.put(options(&args.split_whitespace().map(String::from).collect::<Vec<_>>()));
     }
-    #[test]
-    fn rules_bypass_every_boundary() -> Result<()> {
-        let args = ["--folder", "/missing-folder", "--rules", "--saved"].map(String::from);
-        assert_eq!(output(&options(&args)?)?, json!({"rules": &*REGISTRY}));
-        Ok(())
+    #[then(regex = r"^CLI mutations uses folder (.+)$")]
+    fn folder(world: &mut crate::World, path: String) {
+        assert_eq!(world.get::<Result<Options>>().as_ref().unwrap().get("--folder", "."), path);
     }
-    #[test]
-    fn folder_aliases_and_help() -> Result<()> {
-        for flag in ["-f", "--f", "--folder"] {
-            let args = [flag, "~/sub/..", "--saved"].map(String::from);
-            let options = options(&args)?;
-            assert_eq!(options.get("--folder", "."), "~/sub/..");
-            assert!(options.has("--saved"));
-        }
+    #[then("CLI mutations reads saved candidates")]
+    fn saved(world: &mut crate::World) {
+        assert!(world.get::<Result<Options>>().as_ref().unwrap().has("--saved"));
+    }
+    #[then("CLI mutations does not produce runnable options")]
+    fn not_runnable(world: &mut crate::World) {
+        assert!(world.get::<Result<Options>>().is_err());
+    }
+    #[then("CLI mutations lists the complete rule registry")]
+    fn registry(world: &mut crate::World) {
+        assert_eq!(output(world.get::<Result<Options>>().as_ref().unwrap()).unwrap(), json!({"rules": &*REGISTRY}));
+    }
+    #[when("CLI renders detailed mutations help")]
+    fn help(world: &mut crate::World) {
         let mut cli = super::super::schema::cli();
-        let help = cli.find_subcommand_mut("mutations").unwrap().render_long_help().to_string();
-        assert!(help.contains("mutations.rules is a list of rule IDs"));
-        Ok(())
+        world.put(cli.find_subcommand_mut("mutations").unwrap().render_long_help().to_string());
+    }
+    #[then("CLI describes the rule ID list")]
+    fn rules(world: &mut crate::World) {
+        assert!(world.get::<String>().contains("mutations.rules is a list of rule IDs"));
     }
 }

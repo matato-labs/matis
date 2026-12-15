@@ -377,27 +377,32 @@ mod tests {
         };
         Syntax::new(&file, adapter_for_language(language))
     }
-    #[test]
-    fn python_boundaries_exclude_combining_marks_but_include_unicode_numbers() {
-        assert!(mentions_word("x\u{301}String\u{301}x", "String"));
-        assert!(!mentions_word("ⅧString", "String"));
-        assert!(!mentions_word("String_", "String"));
-        assert!(mentions_word("xA.A.A", "A.A"));
+    use cucumber::{given, then, when};
+
+    #[when("the adapter determines the standalone String type status")]
+    fn word(world: &mut crate::World) {
+        let input = world.get::<String>();
+        world.put(mentions_word(input, "String").to_string());
     }
-    #[test]
-    fn closed_type_conflicts_remain_conservative() {
-        assert!(incompatible(Some("String"), Some("int"), "java"));
-        assert!(!incompatible(Some("int"), Some("long"), "java"));
-        assert!(!incompatible(Some("String"), Some("Object"), "java"));
-        assert!(!incompatible(Some("Int"), Some("Long"), "kotlin"));
-        assert!(incompatible(Some("Long"), Some("Int"), "kotlin"));
-        assert!(!incompatible(None, Some("String"), "kotlin"));
+
+    #[when("the adapter determines the standalone A.A type status")]
+    fn qualified(world: &mut crate::World) {
+        let input = world.get::<String>();
+        world.put(mentions_word(input, "A.A").to_string());
     }
-    #[test]
-    fn java_parameters_arguments_and_builtin_type_conflicts() {
-        let syntax = syntax("java", "class A { void f(int x, String y) { f(1, true); } }");
+
+    #[when("the adapter indexes callable syntax")]
+    fn index_syntax(world: &mut crate::World) {
+        let (lang, source) = world.get::<(String, String)>();
+        world.put(syntax(lang, source));
+    }
+
+    #[then("the Java adapter rejects the boolean argument for the second parameter")]
+    fn reject(world: &mut crate::World) {
+        let syntax = world.get::<Syntax>();
+
         let ambiguous = BTreeSet::new();
-        let context = TypeContext { syntax: &syntax, ambiguous: &ambiguous };
+        let context = TypeContext { syntax, ambiguous: &ambiguous };
         let declaration = syntax.nodes().into_iter().find(|n| n.kind() == "method_declaration").unwrap();
         let call = syntax.nodes().into_iter().find(|n| n.kind() == "method_invocation").unwrap();
         let arguments = call_arguments(Some(call), &syntax.source).unwrap();
@@ -407,9 +412,11 @@ mod tests {
         let context = CallContext { source: context, target: context, declaration: Some(declaration) };
         assert!(!accepts(&context, parameters, &arguments));
     }
-    #[test]
-    fn kotlin_named_defaults_and_spreads_preserve_argument_shapes() {
-        let syntax = syntax("kotlin", "fun f(x: Int, y: String = \"a\") { f(y = \"b\", x = 1); f(*xs) }");
+
+    #[then("the Kotlin adapter preserves named argument order, defaults and nested spread shape")]
+    fn shapes(world: &mut crate::World) {
+        let syntax = world.get::<Syntax>();
+
         let calls: Vec<_> = syntax.nodes().into_iter().filter(|n| n.kind() == "call_expression").collect();
         let arguments = call_arguments(Some(calls[0]), &syntax.source).unwrap();
         assert_eq!(arguments[0].name.as_deref(), Some("y"));
@@ -421,9 +428,11 @@ mod tests {
         assert!(!parameters[0].default);
         assert!(parameters[1].default);
     }
-    #[test]
-    fn duplicate_assignments_and_missing_inputs_fail() {
-        let syntax = syntax("java", "class A { void f() { f(1); } }");
+
+    #[then("the adapter requires exactly one assignment for the required input")]
+    fn assign_once(world: &mut crate::World) {
+        let syntax = world.get::<Syntax>();
+
         let value = syntax.nodes().into_iter().find(|n| n.kind() == "decimal_integer_literal").unwrap();
         let argument = Argument { value, name: None, spread: false };
         let mut assignment =
@@ -435,12 +444,26 @@ mod tests {
         assert!(assignment.complete());
         assert_eq!(assignment.index(&argument), None);
     }
-    #[test]
-    fn nullable_and_generic_annotations_do_not_prove_types() {
-        let syntax = syntax("kotlin", "fun f(x: String?) {} ");
+
+    #[then("the Kotlin adapter cannot prove a non-nullable String")]
+    fn nullable(world: &mut crate::World) {
+        let syntax = world.get::<Syntax>();
+
         let ambiguous = BTreeSet::new();
-        let context = TypeContext { syntax: &syntax, ambiguous: &ambiguous };
+        let context = TypeContext { syntax, ambiguous: &ambiguous };
         let declaration = syntax.nodes().into_iter().find(|n| n.kind() == "function_declaration").unwrap();
         assert_eq!(proven_type(&context, Some("String"), Some(declaration)), None);
+    }
+
+    #[given(expr = "the adapter compares {word} with a {word} parameter")]
+    fn types(world: &mut crate::World, actual: String, expected: String) {
+        world.put((actual, expected));
+    }
+
+    #[when(expr = "the adapter checks {word} type compatibility")]
+    fn conflict(world: &mut crate::World, language: String) {
+        let (actual, expected) = world.get::<(String, String)>();
+        world
+            .put(incompatible((actual != "unknown").then_some(actual.as_str()), Some(expected), &language).to_string());
     }
 }

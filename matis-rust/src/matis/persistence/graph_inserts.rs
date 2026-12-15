@@ -32,21 +32,29 @@ where
 mod tests {
     use super::*;
     use crate::persistence::models::*;
+    use cucumber::{then, when};
     use sea_orm::Iterable;
 
-    fn assert_bind_budget<E: EntityTrait>() {
-        assert!(BATCH_ROWS * E::Column::iter().count() <= 999);
+    #[when("graph storage prepares full batches for every graph table")]
+    fn full_batches(world: &mut crate::World) {
+        let bindings = [
+            graph_nodes::Column::iter().count(),
+            graph_files::Column::iter().count(),
+            graph_symbols::Column::iter().count(),
+            graph_node_metrics::Column::iter().count(),
+            graph_node_decorators::Column::iter().count(),
+            graph_edges::Column::iter().count(),
+            graph_diagnostics::Column::iter().count(),
+            graph_mutation_candidates::Column::iter().count(),
+        ]
+        .map(|columns| BATCH_ROWS * columns);
+        world.put(bindings);
     }
 
-    #[test]
-    fn graph_batches_stay_within_bind_budget() {
-        assert_bind_budget::<graph_nodes::Entity>();
-        assert_bind_budget::<graph_files::Entity>();
-        assert_bind_budget::<graph_symbols::Entity>();
-        assert_bind_budget::<graph_node_metrics::Entity>();
-        assert_bind_budget::<graph_node_decorators::Entity>();
-        assert_bind_budget::<graph_edges::Entity>();
-        assert_bind_budget::<graph_diagnostics::Entity>();
-        assert_bind_budget::<graph_mutation_candidates::Entity>();
+    #[then(expr = "each graph storage batch needs at most {int} SQLite bindings")]
+    fn within_budget(world: &mut crate::World, limit: usize) {
+        for count in world.get::<[usize; 8]>() {
+            assert!(*count <= limit, "{count} bindings exceed {limit}");
+        }
     }
 }

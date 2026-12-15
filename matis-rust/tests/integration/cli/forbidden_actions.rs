@@ -1,10 +1,34 @@
+use cucumber::{given, then, when};
+use std::process::Output;
+use tempfile::TempDir;
+
+#[when(regex = r"^CLI checks project policies as (json|markdown)$")]
+fn check_policy(world: &mut crate::World, format: String) {
+    world.put(run(world.get::<TempDir>().path(), &format));
+}
+#[then("CLI reports no policy violations")]
+fn clean(world: &mut crate::World) {
+    let check = world.get::<Output>();
+    assert_eq!(check.status.code(), Some(0), "{}", String::from_utf8_lossy(&check.stdout));
+    assert!(source_findings(&check.stdout).is_empty());
+}
+fn violations(world: &crate::World) -> Vec<Value> {
+    let check = world.get::<Output>();
+    assert_eq!(check.status.code(), Some(1));
+    source_findings(&check.stdout)
+}
+#[when("CLI removes the project policies")]
+fn remove(world: &mut crate::World) {
+    write_config(world.get::<TempDir>().path(), json!({}));
+}
+
 use crate::support::cli::invoke;
 use matis::bootstrap::{migrate_database, repository_service};
 use serde_json::{Value, json};
 use std::{fs, path::Path, process::Command};
 
-#[test]
-fn source_policies_check_calls_in_every_discovered_language() {
+#[given("CLI has a clock policy across supported languages")]
+fn languages(world: &mut crate::World) {
     let root = tempfile::tempdir().unwrap();
     let files = [
         ("action.py", "# clock.sleep()\nclock.sleep()", "clock.sleep"),
@@ -42,9 +66,13 @@ fn source_policies_check_calls_in_every_discovered_language() {
         "message": "Use the project clock."}]}),
     );
 
-    let check = run(root.path(), "json");
-    assert_eq!(check.status.code(), Some(1));
-    let findings = source_findings(&check.stdout);
+    world.put(root);
+    world.put(files);
+}
+#[then("CLI reports each forbidden call once only in matching nonignored files")]
+fn matches(world: &mut crate::World) {
+    let files = *world.get::<[(&str, &str, &str); 10]>();
+    let findings = violations(world);
     for (file, _, name) in files {
         let path = format!("tests/{file}");
         assert!(
@@ -64,8 +92,8 @@ fn source_policies_check_calls_in_every_discovered_language() {
     assert_eq!(findings.len(), files.len() + 2, "{findings:?}");
 }
 
-#[test]
-fn constructor_policy_checks_explicit_java_type_and_not_references() {
+#[given("CLI has constructor and call policies for Java and TypeScript")]
+fn constructors(world: &mut crate::World) {
     let root = tempfile::tempdir().unwrap();
     fs::write(
         root.path().join("Action.java"),
@@ -110,9 +138,11 @@ fn constructor_policy_checks_explicit_java_type_and_not_references() {
         ]
     });
     write_config(root.path(), config);
-    let check = run(root.path(), "json");
-    assert_eq!(check.status.code(), Some(1));
-    let findings = source_findings(&check.stdout);
+    world.put(root);
+}
+#[then("CLI distinguishes explicit constructors from calls, references and shadowed names")]
+fn explicit(world: &mut crate::World) {
+    let findings = violations(world);
     let locations: Vec<_> = findings.iter().map(|item| (&item["rule"], &item["files"][0])).collect();
     assert_eq!(
         locations,
@@ -126,20 +156,22 @@ fn constructor_policy_checks_explicit_java_type_and_not_references() {
         ]
     );
     assert_eq!(findings[0]["details"], json!(["Use a *fake*."]));
-    let markdown = run(root.path(), "markdown");
+}
+#[then("CLI Markdown includes the Java location and escaped advice")]
+fn markdown(world: &mut crate::World) {
+    let markdown = world.get::<Output>();
     assert_eq!(markdown.status.code(), Some(1));
     let markdown = String::from_utf8_lossy(&markdown.stdout);
     assert!(markdown.contains("`Action.java:3`"));
     assert!(markdown.contains(r"Use a \*fake\*\."), "{markdown}");
-
-    write_config(root.path(), json!({"forbiddenConstructors": []}));
-    let clean = run(root.path(), "json");
-    assert_eq!(clean.status.code(), Some(0), "{}", String::from_utf8_lossy(&clean.stdout));
-    assert!(source_findings(&clean.stdout).is_empty());
+}
+#[when("CLI configures an empty constructor policy list")]
+fn empty(world: &mut crate::World) {
+    write_config(world.get::<TempDir>().path(), json!({"forbiddenConstructors":[] }));
 }
 
-#[test]
-fn check_save_keeps_the_graph_when_a_later_policy_is_invalid() {
+#[given("CLI has an initialized database and a policy forbidding tick")]
+fn tick(world: &mut crate::World) {
     let workspace = tempfile::tempdir().unwrap();
     let root = workspace.path().join("repo");
     fs::create_dir(&root).unwrap();
@@ -151,7 +183,18 @@ fn check_save_keeps_the_graph_when_a_later_policy_is_invalid() {
     let source = root.join("clock.py");
     fs::write(&source, "def tick():\n    return 1\ntick()\n").unwrap();
     write_config(&root, json!({"forbiddenCalls": [{"files": ["*.py"], "calls": ["tick"]}]}));
-    let result = check.output().unwrap();
+    world.put(workspace);
+    world.put(check);
+}
+#[when("CLI checks policies and saves the graph")]
+fn save(world: &mut crate::World) {
+    let result = world.get_mut::<Command>().output().unwrap();
+    world.put(result);
+}
+#[then("CLI reports tick and saves its graph despite the violation")]
+fn reported(world: &mut crate::World) {
+    let database = world.get::<TempDir>().path().join("graph.sqlite");
+    let result = world.get::<Output>();
     assert_eq!(result.status.code(), Some(1));
     assert!(result.stderr.is_empty(), "{}", String::from_utf8_lossy(&result.stderr));
     assert_eq!(source_findings(&result.stdout)[0]["subject"], "tick");
@@ -160,6 +203,12 @@ fn check_save_keeps_the_graph_when_a_later_policy_is_invalid() {
     let graph = service.get_report_facts(&saved.id).unwrap().unwrap();
     assert!(graph["nodes"].as_array().unwrap().iter().any(|node| node["name"] == "tick"));
 
+    world.put((saved.id, graph));
+}
+#[when("CLI replaces tick with tock and configures invalid paths, messages and types")]
+fn invalid(world: &mut crate::World) {
+    let root = world.get::<TempDir>().path().join("repo");
+    let source = root.join("clock.py");
     fs::write(&source, "def tock():\n    return 2\n").unwrap();
     write_config(
         &root,
@@ -168,7 +217,13 @@ fn check_save_keeps_the_graph_when_a_later_policy_is_invalid() {
             {"files": ["**"], "calls": ["setTimeout"], "message": "First\u{2029}Second"}
         ]}),
     );
-    let result = check.output().unwrap();
+}
+#[then("CLI reports all invalid policy fields and preserves the previous graph")]
+fn preserved(world: &mut crate::World) {
+    let result = world.get::<Output>();
+    let database = world.get::<TempDir>().path().join("graph.sqlite");
+    let mut service = repository_service(Some(&database)).unwrap();
+    let (id, graph) = world.get::<(String, Value)>();
     let diagnostic = String::from_utf8_lossy(&result.stderr);
     assert_eq!(result.status.code(), Some(1));
     assert!(result.stdout.is_empty());
@@ -182,11 +237,11 @@ fn check_save_keeps_the_graph_when_a_later_policy_is_invalid() {
         diagnostic.contains("forbiddenConstructors.0.types.0") && diagnostic.contains("exact name without whitespace"),
         "{diagnostic}"
     );
-    assert_eq!(service.get_report_facts(&saved.id).unwrap().unwrap(), graph);
+    assert_eq!(&service.get_report_facts(id).unwrap().unwrap(), graph);
 }
 
-#[test]
-fn elixir_policy_distinguishes_calls_from_specs_and_captures() {
+#[given("CLI has an Elixir timer policy covering calls and type names")]
+fn elixir(world: &mut crate::World) {
     let root = tempfile::tempdir().unwrap();
     fs::write(
         root.path().join("timer.ex"),
@@ -209,12 +264,12 @@ fn elixir_policy_distinguishes_calls_from_specs_and_captures() {
         root.path(),
         json!({"forbiddenCalls": [{"files": ["*.ex"], "calls": ["tick", "Timer.tick", "integer", "atom"]}]}),
     );
-    let check = run(root.path(), "json");
-    assert_eq!(check.status.code(), Some(1));
-    let findings: Vec<_> = source_findings(&check.stdout)
-        .into_iter()
-        .map(|item| (item["subject"].clone(), item["files"][0].clone()))
-        .collect();
+    world.put(root);
+}
+#[then("CLI reports only the Elixir capture body and direct call")]
+fn captures(world: &mut crate::World) {
+    let findings: Vec<_> =
+        violations(world).into_iter().map(|item| (item["subject"].clone(), item["files"][0].clone())).collect();
     assert_eq!(
         findings,
         [
@@ -224,8 +279,8 @@ fn elixir_policy_distinguishes_calls_from_specs_and_captures() {
     );
 }
 
-#[test]
-fn java_record_and_resource_shadows_do_not_hide_imports_outside_their_scope() {
+#[given("CLI has a Java clock policy with record and resource shadows")]
+fn java(world: &mut crate::World) {
     let root = tempfile::tempdir().unwrap();
     fs::write(
         root.path().join("Timer.java"),
@@ -243,15 +298,17 @@ fn java_record_and_resource_shadows_do_not_hide_imports_outside_their_scope() {
     )
     .unwrap();
     write_config(root.path(), json!({"forbiddenCalls": [{"files": ["*.java"], "calls": ["demo.Clock.tick"]}]}));
-    let check = run(root.path(), "json");
-    assert_eq!(check.status.code(), Some(1));
-    let findings = source_findings(&check.stdout);
+    world.put(root);
+}
+#[then("CLI reports only the imported Java clock outside shadow scopes")]
+fn shadows(world: &mut crate::World) {
+    let findings = violations(world);
     assert_eq!(findings.len(), 1, "{findings:?}");
     assert_eq!(findings[0]["files"], json!([{"path": "Timer.java", "line": 6}]));
 }
 
-#[test]
-fn architecture_policy_rejects_direct_dependencies_but_allows_indirect_dependencies() {
+#[given("CLI has a UI policy allowing storage access only through a service")]
+fn architecture(world: &mut crate::World) {
     let root = tempfile::tempdir().unwrap();
     for directory in ["ui", "service", "storage"] {
         fs::create_dir(root.path().join(directory)).unwrap();
@@ -278,9 +335,13 @@ fn architecture_policy_rejects_direct_dependencies_but_allows_indirect_dependenc
         }]}),
     );
 
-    let check = run(root.path(), "json");
-    assert_eq!(check.status.code(), Some(0));
-    assert!(source_findings(&check.stdout).is_empty());
+    world.put(root);
+    world.put(allowed.to_owned());
+}
+#[when("CLI project adds two direct imports of the storage model")]
+fn direct(world: &mut crate::World) {
+    let ui = world.get::<TempDir>().path().join("ui/page.ts");
+    let allowed = world.get::<String>();
 
     fs::write(
         &ui,
@@ -291,18 +352,14 @@ fn architecture_policy_rejects_direct_dependencies_but_allows_indirect_dependenc
         ),
     )
     .unwrap();
-    let check = run(root.path(), "json");
-    assert_eq!(check.status.code(), Some(1));
-    let findings = source_findings(&check.stdout);
+}
+#[then("CLI reports one forbidden dependency at the first import with service advice")]
+fn dependency(world: &mut crate::World) {
+    let findings = violations(world);
     assert_eq!(findings.len(), 1, "{findings:?}");
     assert_eq!(findings[0]["rule"], "forbiddenDependencies");
     assert_eq!(findings[0]["files"], json!([{"path": "ui/page.ts", "line": 5}, {"path": "storage/model.ts"}]));
     assert_eq!(findings[0]["details"], json!(["Use the service interface."]));
-
-    write_config(root.path(), json!({}));
-    let check = run(root.path(), "json");
-    assert_eq!(check.status.code(), Some(0));
-    assert!(source_findings(&check.stdout).is_empty());
 }
 
 fn write_config(root: &Path, mut config: Value) {

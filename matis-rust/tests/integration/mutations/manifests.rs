@@ -4,6 +4,7 @@ use crate::{
     parsing::mutation_candidates::extract_candidates,
 };
 use anyhow::Result;
+use cucumber::{given, then, when};
 use serde_json::{Value, json};
 use std::{
     collections::BTreeSet,
@@ -45,8 +46,8 @@ fn candidates(root: &Path, items: &[Value]) -> Result<Vec<Value>> {
     Ok(result)
 }
 
-#[test]
-fn all_coffee_candidate_and_markdown_snapshots() -> Result<()> {
+#[then("mutation candidates and Markdown match the coffee snapshots in every language")]
+fn all_coffee_candidate_and_markdown_snapshots(_world: &mut crate::World) -> Result<()> {
     for language in rules::LANGUAGES {
         let graph = read_json(fixtures().join(format!("snapshots/coffee/{language}/graph.json")));
         let root = fixtures().join(format!("code_samples/{language}"));
@@ -68,8 +69,8 @@ fn all_coffee_candidate_and_markdown_snapshots() -> Result<()> {
     Ok(())
 }
 
-#[test]
-fn all_manifest_snapshots() -> Result<()> {
+#[then("mutation reports match the application and operator snapshots in every language")]
+fn all_manifest_snapshots(_world: &mut crate::World) -> Result<()> {
     let selected = config::MutationConfig {
         rules: rules::REGISTRY.iter().map(|rule| rule.id.clone()).collect(),
         ..Default::default()
@@ -97,113 +98,139 @@ fn temp_candidates(data: &[u8], language: &str) -> Result<(tempfile::TempDir, Ve
     Ok((dir, found))
 }
 
-#[test]
-fn validates_all_fields_and_sources_even_when_disabled() -> Result<()> {
-    let (root, found) = temp_candidates(b"def brew(a):\n    return a + 2\n", "python")?;
-    assert_eq!(found.len(), 1);
-    let original = &found[0];
-    for field in [
-        "id",
-        "path",
-        "language",
-        "sourceHash",
-        "kind",
-        "operator",
-        "span",
-        "expressionSpan",
-        "originalText",
-        "expressionText",
-        "callable",
-    ] {
-        let mut value = serde_json::to_value(original)?;
-        value[field] = match field {
-            "span" | "expressionSpan" => {
-                let mut span = value[field].clone();
-                span["startByte"] = json!(-1);
-                span
-            }
-            "callable" => Value::Null,
-            "kind" => json!("logical"),
-            _ => json!("forged"),
-        };
-        let forged = serde_json::from_value(value)?;
-        assert!(manifests::generate_manifests(root.path(), &[forged], &[]).is_err(), "field {field}");
-    }
-    std::fs::write(root.path().join("sample"), b"# changed\n")?;
-    assert!(
-        manifests::generate_manifests(root.path(), &found, &[])
-            .unwrap_err()
-            .to_string()
-            .starts_with("Stale or invalid mutation candidate")
-    );
-    std::fs::remove_file(root.path().join("sample"))?;
-    assert!(
-        manifests::generate_manifests(root.path(), &found, &[])
-            .unwrap_err()
-            .to_string()
-            .starts_with("Cannot read mutation source")
-    );
+struct Sample {
+    dir: tempfile::TempDir,
+    candidates: Vec<MutationCandidate>,
+}
+
+#[given(regex = r"^mutation candidates from (\w+) expression (.+)$")]
+fn expression(world: &mut crate::World, language: String, text: String) -> Result<()> {
+    let (dir, candidates) = temp_candidates(text.replace("\\n", "\n").as_bytes(), &language)?;
+    world.put(Sample { dir, candidates });
     Ok(())
 }
 
-#[test]
-fn unsafe_paths_are_rejected() -> Result<()> {
-    let (root, found) = temp_candidates(b"x = a + b\n", "python")?;
-    for path in ["/sample", "../sample", "a/../sample", "./sample", "a//sample", "sample/", "a/./sample", ""] {
-        let mut candidate = found[0].clone();
-        candidate.path = path.into();
-        let error = manifests::generate_manifests(root.path(), &[candidate], &[]).unwrap_err();
-        assert!(error.to_string().starts_with("Unsafe mutation path"), "{path}: {error}");
+#[given("a mutation candidate inside a Python function")]
+fn function(world: &mut crate::World) -> Result<()> {
+    expression(world, "python".into(), "def brew(a):\n    return a + 2\n".into())?;
+    assert_eq!(world.get::<Sample>().candidates.len(), 1);
+    Ok(())
+}
+
+#[given(regex = r"^the mutation candidate has a forged (\w+)$")]
+fn forged(world: &mut crate::World, field: String) -> Result<()> {
+    let sample = world.get_mut::<Sample>();
+    let mut value = serde_json::to_value(&sample.candidates[0])?;
+    match field.as_str() {
+        "span" | "expressionSpan" => value[&field]["startByte"] = json!(-1),
+        "callable" => value[&field] = Value::Null,
+        "kind" => value[&field] = json!("logical"),
+        _ => value[&field] = json!("forged"),
     }
+    sample.candidates[0] = serde_json::from_value(value)?;
+    Ok(())
+}
+
+#[given(regex = r"^the mutation source is (changed|missing)$")]
+fn stale(world: &mut crate::World, state: String) -> Result<()> {
+    let path = world.get::<Sample>().dir.path().join("sample");
+    if state == "changed" {
+        std::fs::write(path, b"# changed\n")?;
+    } else {
+        std::fs::remove_file(path)?;
+    }
+    Ok(())
+}
+
+#[given(regex = r#"^the mutation candidate refers to "(.*)"$"#)]
+fn set_path(world: &mut crate::World, path: String) {
+    world.get_mut::<Sample>().candidates[0].path = path;
+}
+
+#[cfg(unix)]
+#[given("the mutation candidate links to an external source")]
+fn link(world: &mut crate::World) -> Result<()> {
     let outside = tempfile::tempdir()?;
     std::fs::write(outside.path().join("source"), b"a+b")?;
-    #[cfg(unix)]
-    {
-        std::os::unix::fs::symlink(outside.path().join("source"), root.path().join("link"))?;
-        let mut candidate = found[0].clone();
-        candidate.path = "link".into();
-        assert!(
-            manifests::generate_manifests(root.path(), &[candidate], &[])
-                .unwrap_err()
-                .to_string()
-                .starts_with("Mutation path escapes root")
-        );
-    }
+    let sample = world.get_mut::<Sample>();
+    std::os::unix::fs::symlink(outside.path().join("source"), sample.dir.path().join("link"))?;
+    sample.candidates[0].path = "link".into();
+    world.put(outside);
     Ok(())
 }
 
-#[test]
-fn strict_candidate_validation_and_empty_input() -> Result<()> {
-    let (root, found) = temp_candidates(b"a + b\n", "python")?;
-    let value = serde_json::to_value(&found[0])?;
-    let rules = Vec::new();
-    for invalid in [json!([]), json!(null), json!({}), json!({"id": "invalid"})] {
-        assert!(manifests::generate_manifest_values(root.path(), &[invalid], &rules).is_err());
-    }
+#[given("the mutation candidates appear twice")]
+fn repeat(world: &mut crate::World) {
+    let items = &mut world.get_mut::<Sample>().candidates;
+    items.extend_from_within(..);
+}
+
+type Generation = Result<Vec<manifests::MutationManifest>>;
+
+#[when(regex = r"^mutation manifests are generated with (no rules|all rules|addition to subtraction)$")]
+fn generate(world: &mut crate::World, selection: String) {
+    let selected = match selection.as_str() {
+        "all rules" => rules::REGISTRY.iter().map(|rule| rule.id.clone()).collect(),
+        "addition to subtraction" => vec!["arithmetic.add-to-subtract".into()],
+        _ => Vec::new(),
+    };
+    let sample = world.get::<Sample>();
+    world.put(manifests::generate_manifests(sample.dir.path(), &sample.candidates, &selected));
+}
+
+#[then("mutation manifest generation fails")]
+fn failure(world: &mut crate::World) {
+    assert!(world.get::<Generation>().is_err());
+}
+
+#[then(regex = r"^mutation manifest generation reports (.+)$")]
+fn diagnostic(world: &mut crate::World, expected: String) {
+    let error = world.get::<Generation>().as_ref().unwrap_err().to_string();
+    assert!(error.starts_with(&expected), "{error}");
+}
+
+#[then("the mutation manifest contains only one subtraction replacement")]
+fn unique(world: &mut crate::World) {
+    let items = world.get::<Generation>().as_ref().unwrap();
+    assert_eq!(items.len(), 1);
+    assert_eq!(items[0].replacement, "-");
+}
+
+#[when("mutation candidate JSON is validated without rules")]
+fn validate(world: &mut crate::World) -> Result<()> {
+    let sample = world.get::<Sample>();
+    let value = serde_json::to_value(&sample.candidates[0])?;
+    let mut malformed = vec![json!([]), json!(null), json!({}), json!({"id":"invalid"})];
     for field in ["span", "expressionSpan", "callable"] {
         let mut invalid = value.clone();
         invalid[field] = json!([]);
-        assert!(manifests::generate_manifest_values(root.path(), &[invalid], &rules).is_err());
+        malformed.push(invalid);
     }
-    let mut extra = value.clone();
+    let root = sample.dir.path();
+    let errors = malformed
+        .into_iter()
+        .map(|invalid| manifests::generate_manifest_values(root, &[invalid], &[]))
+        .collect::<Vec<_>>();
+    let mut extra = value;
     extra["future"] = json!(true);
-    assert!(manifests::generate_manifest_values(root.path(), &[extra], &rules)?.is_empty());
-    assert!(manifests::generate_manifests(&root.path().join("absent"), &[], &[])?.is_empty());
-    assert!(report::build_mutation_report(root.path(), &json!({}), &config::MutationConfig::default()).is_err());
+    let extended = manifests::generate_manifest_values(root, &[extra], &[])?;
+    world.put(errors);
+    world.put(extended);
     Ok(())
 }
 
-#[test]
-fn unary_dedup_and_lexical_collisions() -> Result<()> {
-    let (root, found) = temp_candidates(b"x = -a + b\n", "python")?;
-    let selected: Vec<_> = rules::REGISTRY.iter().map(|rule| rule.id.clone()).collect();
-    let mut repeated = found.clone();
-    repeated.extend(found);
-    let manifests = manifests::generate_manifests(root.path(), &repeated, &selected)?;
-    assert_eq!(manifests.len(), 1);
-    assert_eq!(manifests[0].replacement, "-");
-    let (root, found) = temp_candidates(b"const x = a+--b;", "javascript")?;
-    let result = manifests::generate_manifests(root.path(), &found, &["arithmetic.add-to-subtract".into()]);
-    assert!(result.unwrap_err().to_string().starts_with("Unsafe mutation replacement"));
+#[then("mutation candidates require valid records and nested fields but allow extra fields")]
+fn schema(world: &mut crate::World) {
+    for result in world.get::<Vec<Result<Vec<Value>>>>() {
+        assert!(result.is_err());
+    }
+    assert!(world.get::<Vec<Value>>().is_empty());
+}
+
+#[then("mutation generation accepts an empty list without a source root but not a missing candidate list")]
+fn empty(world: &mut crate::World) -> Result<()> {
+    let root = world.get::<Sample>().dir.path();
+    assert!(manifests::generate_manifests(&root.join("absent"), &[], &[])?.is_empty());
+    assert!(report::build_mutation_report(root, &json!({}), &config::MutationConfig::default()).is_err());
     Ok(())
 }

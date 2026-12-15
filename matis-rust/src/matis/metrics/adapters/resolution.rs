@@ -263,8 +263,10 @@ mod tests {
         let modules = Modules::new(&repository, &syntax);
         (source, ImportBindings::new(&repository, &syntax, &modules))
     }
-    #[test]
-    fn declaration_index_preserves_language_ambiguity_and_repository_order() {
+    use cucumber::{given, then, when};
+
+    #[given("the adapter has two Java definitions of p.A in reverse path order")]
+    fn declarations_fixture(world: &mut crate::World) {
         let parse = |path: &str, language: &str| {
             crate::parsing::parser::parse_file(SourceFile {
                 path: path.into(),
@@ -276,13 +278,26 @@ mod tests {
         };
         let first = parse("one/A.java", "java");
         let second = parse("two/A.java", "java");
-        let repository = ParsedRepository { files: vec![second.clone(), first.clone()] };
+        let repository = ParsedRepository { files: vec![second, first.clone()] };
+        world.put(repository);
+        world.put(first);
+    }
+
+    #[when("the adapter indexes package declarations")]
+    fn declarations_observe(world: &mut crate::World) {
+        let repository = world.take::<ParsedRepository>();
         let syntax = repository
             .files
             .iter()
             .map(|f| (f.source.path.clone(), Syntax::new(f, super::super::adapter_for_language(&f.source.language))))
             .collect();
-        let mut modules = Modules::new(&repository, &syntax);
+        world.put(Modules::new(&repository, &syntax));
+    }
+
+    #[then("the adapter retains both Java matches in repository order but none for Kotlin")]
+    fn declarations(world: &mut crate::World) {
+        let first = world.take::<ParsedFile>();
+        let mut modules = world.take::<Modules>();
         let matches = modules.declared(&first, "p.A");
         assert_eq!(matches.iter().map(|s| s.file_path.as_str()).collect::<Vec<_>>(), ["two/A.java", "one/A.java"]);
         modules.repository.files.clear();
@@ -292,18 +307,32 @@ mod tests {
         foreign.source.language = "kotlin".into();
         assert!(modules.declared(&foreign, "p.A").is_empty());
     }
-    #[test]
-    fn path_cache_is_keyed_by_importer_and_directive_path() {
-        let (file, mut context) = context();
-        assert_eq!(context.path_files(&file, "./lib").len(), 1);
+
+    #[given("the adapter has a script and a sibling library")]
+    fn siblings(world: &mut crate::World) {
+        world.put(context());
+    }
+
+    #[when("the adapter caches a relative library lookup")]
+    fn cache(world: &mut crate::World) {
+        let (file, context) = world.get_mut::<(ParsedFile, ImportBindings)>();
+        let count = context.path_files(file, "./lib").len();
         context.repository.files.clear();
+        world.put(count);
+    }
+
+    #[then("the adapter reuses that result but not for another path")]
+    fn retained(world: &mut crate::World) {
+        assert_eq!(*world.get::<usize>(), 1);
+        let (file, context) = world.take::<(ParsedFile, ImportBindings)>();
         assert_eq!(context.path_files(&file, "./lib").len(), 1);
         assert!(context.path_files(&file, "./other").is_empty());
         assert_eq!(context.paths.lock().unwrap().len(), 2);
     }
-    #[test]
-    fn narrow_bindings_win_and_equal_width_matches_block_fallback() {
-        let (file, mut context) = context();
+
+    #[when("the adapter binds x in nested scopes")]
+    fn bind(world: &mut crate::World) {
+        let (file, context) = world.get_mut::<(ParsedFile, ImportBindings)>();
         let binding = |start, end| Binding {
             name: "x".into(),
             targets: vec![],
@@ -314,8 +343,14 @@ mod tests {
             scope: None,
         };
         context.bindings.insert(file.source.path.clone(), vec![binding(0, 4), binding(1, 3)]);
+        world.put(binding(1, 3));
+    }
+
+    #[then("the adapter chooses the narrower scope until a tie blocks fallback")]
+    fn blocked(world: &mut crate::World) {
+        let (file, mut context) = world.take::<(ParsedFile, ImportBindings)>();
         assert_eq!(context.get(&file, "x", 2).unwrap().start, 1);
-        context.bindings.get_mut(&file.source.path).unwrap().push(binding(1, 3));
+        context.bindings.get_mut(&file.source.path).unwrap().push(world.take::<Binding>());
         let blocked = context.get(&file, "x", 2).unwrap();
         assert_eq!(blocked.end, 0);
         assert!(!blocked.namespace);

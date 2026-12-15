@@ -6,8 +6,17 @@ use matis::{
 };
 use std::{fs, os::unix::fs::PermissionsExt};
 
-#[test]
-fn unreadable_source_directory_preserves_saved_graph() -> anyhow::Result<()> {
+use cucumber::{given, then, when};
+struct Saved {
+    workspace: tempfile::TempDir,
+    name: String,
+    id: String,
+    revision: String,
+    facts: Option<serde_json::Value>,
+}
+
+#[given("source discovery has saved a Python repository graph")]
+fn save(world: &mut crate::World) -> anyhow::Result<()> {
     let workspace = tempfile::tempdir()?;
     let root = workspace.path().join("repo");
     let src = root.join("src");
@@ -19,14 +28,30 @@ fn unreadable_source_directory_preserves_saved_graph() -> anyhow::Result<()> {
     let saved = service.save_folder(&root, &analyze_repository(&root)?)?;
     let name = service.list()?.into_iter().find(|p| p.id == saved.repository_id).unwrap().name;
     let before = service.get_report_facts(&saved.repository_id)?;
-    for mode in [0o000, 0o400] {
-        fs::set_permissions(&src, fs::Permissions::from_mode(mode))?;
-        let indexed = service.index(&name, &root);
-        fs::set_permissions(&src, fs::Permissions::from_mode(0o700))?;
-        assert!(indexed.is_err(), "permission failure must abort indexing: {mode:o}");
-        assert!(format!("{:#}", indexed.unwrap_err()).contains("Cannot inspect path"));
-        assert_eq!(service.get_architecture(&saved.repository_id)?.unwrap().graph_revision, saved.graph_revision);
-        assert_eq!(service.get_report_facts(&saved.repository_id)?, before);
-    }
+    world.put(Saved { workspace, name, id: saved.repository_id, revision: saved.graph_revision, facts: before });
+    Ok(())
+}
+
+#[when(regex = r"^source discovery reindexes with directory permissions ([0-7]+)$")]
+fn reindex(world: &mut crate::World, permissions: String) -> anyhow::Result<()> {
+    let mode = u32::from_str_radix(&permissions, 8)?;
+    let saved = world.get::<Saved>();
+    let root = saved.workspace.path().join("repo");
+    let src = root.join("src");
+    let mut service = repository_service(Some(&saved.workspace.path().join("matis.sqlite")))?;
+    fs::set_permissions(&src, fs::Permissions::from_mode(mode))?;
+    let indexed = service.index(&saved.name, &root);
+    fs::set_permissions(&src, fs::Permissions::from_mode(0o700))?;
+    world.put(format!("{:#}", indexed.unwrap_err()));
+    Ok(())
+}
+
+#[then("source discovery reports an inspection error and preserves the saved revision and facts")]
+fn unchanged(world: &mut crate::World) -> anyhow::Result<()> {
+    assert!(world.get::<String>().contains("Cannot inspect path"));
+    let saved = world.get::<Saved>();
+    let mut service = repository_service(Some(&saved.workspace.path().join("matis.sqlite")))?;
+    assert_eq!(service.get_architecture(&saved.id)?.unwrap().graph_revision, saved.revision);
+    assert_eq!(service.get_report_facts(&saved.id)?, saved.facts);
     Ok(())
 }

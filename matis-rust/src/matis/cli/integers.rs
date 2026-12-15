@@ -113,40 +113,53 @@ fn escaped_codepoint(code: u32) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[test]
-    fn python_decimal_lexical_forms() {
-        for (text, expected) in [
-            (" 1_0 ", "10"),
-            ("１００", "100"),
-            ("٢", "2"),
-            ("𝟚𝟜", "24"),
-            ("+०_२", "2"),
-            ("-０_０", "0"),
-            ("\u{85}١٠\u{a0}", "10"),
-        ] {
-            assert_eq!(normalize(text).as_deref(), Some(expected), "{text:?}");
-        }
+    use cucumber::{given, then, when};
+    #[when(regex = r"^CLI normalizes decimal '(.*)'$")]
+    fn parse_decimal(world: &mut crate::World, text: String) {
+        let text = super::super::options_tests::unescape(&text);
+        world.put(normalize(&text));
     }
-    #[test]
-    fn rejects_nondecimal_and_bad_separators() {
-        for text in ["", " ", "+", "_1", "1_", "1__0", "1 0", "²", "四", "1.0", "0x10", "−1", "\u{1c}1", "1\u{1f}"]
-        {
-            assert!(normalize(text).is_none(), "{text:?}");
-        }
+    #[given(regex = r"^the CLI decimal starts with (\d+) copies of digit (\d)$")]
+    fn repeated_digits(world: &mut crate::World, n: usize, digit: String) {
+        world.put(digit.repeat(n));
     }
-    #[test]
-    fn matches_cpython_default_decimal_digit_limit_before_zero_trimming() {
-        assert!(normalize(&"9".repeat(4300)).is_some());
-        assert!(normalize(&"9".repeat(4301)).is_none());
-        assert!(normalize(&format!("{}1", "0".repeat(4300))).is_none());
+
+    #[when(regex = r"^CLI normalizes the decimal with suffix '(.*)'$")]
+    fn long_decimal(world: &mut crate::World, tail: String) {
+        let digits = world.take::<String>();
+        world.put(normalize(&format!("{digits}{tail}")));
     }
-    #[test]
-    fn canonical_range_checks_do_not_overflow() {
+    #[then(regex = r"^CLI returns decimal (.+)$")]
+    fn canonical(world: &mut crate::World, expected: String) {
+        assert_eq!(world.get::<Option<String>>().as_ref().unwrap(), &expected);
+    }
+    #[then("CLI accepts the decimal")]
+    fn accepted(world: &mut crate::World) {
+        assert!(world.get::<Option<String>>().is_some());
+    }
+    #[then("CLI rejects the decimal")]
+    fn rejected(world: &mut crate::World) {
+        assert!(world.get::<Option<String>>().is_none());
+    }
+    #[when("CLI compares a hundred-digit magnitude with option bounds")]
+    fn compare(world: &mut crate::World) {
         let huge = "1".repeat(100);
-        assert!(!in_range(&huge, (1, Some(100))));
-        assert!(in_range(&huge, (1, None)));
-        assert!(!in_range(&format!("-{huge}"), (0, None)));
-        assert_eq!(repr("\t'\n"), "\"\\t'\\n\"");
-        assert_eq!(repr("\u{a0}"), "'\\xa0'");
+        world.put((
+            in_range(&huge, (1, Some(100))),
+            in_range(&huge, (1, None)),
+            in_range(&format!("-{huge}"), (0, None)),
+        ));
+    }
+    #[then("CLI accepts only the positive value with no upper bound")]
+    fn bounds(world: &mut crate::World) {
+        assert_eq!(world.get::<(bool, bool, bool)>(), &(false, true, false));
+    }
+    #[when("CLI quotes control characters and a nonbreaking space for diagnostics")]
+    fn quote(world: &mut crate::World) {
+        world.put([repr("\t'\n"), repr("\u{a0}")]);
+    }
+    #[then("CLI escapes whitespace and avoids quoting the apostrophe")]
+    fn escaped(world: &mut crate::World) {
+        assert_eq!(world.get::<[String; 2]>(), &["\"\\t'\\n\"", "'\\xa0'"]);
     }
 }

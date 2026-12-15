@@ -19,23 +19,11 @@ pub fn character(name: &str) -> Option<char> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[test]
-    fn names_and_aliases_preserve_strict_spelling() {
-        assert_eq!(character("latin small letter a"), Some('a'));
-        assert_eq!(character("backspace"), Some('\u{8}'));
-        assert_eq!(character("BYTE ORDER MARK"), Some('\u{feff}'));
-        assert_eq!(character("VS256"), Some('\u{e01ef}'));
-        assert_eq!(character("Black_Star"), None);
-        assert_eq!(character("latinsmalllettera"), None);
-        assert_eq!(character("NEW_LINE"), None);
-        assert_eq!(character("VS0256"), None);
-    }
-    #[test]
-    fn algorithmic_names_keep_python_case_rules_and_the_selected_unicode16_data() {
-        assert_eq!(character("CJK UNIFIED IDEOGRAPH-04E00"), Some('一'));
-        assert_eq!(character("cjk unified ideograph-4e00"), None);
-        assert_eq!(character("HANGUL SYLLABLE GA"), Some('가'));
-        assert_eq!(character("hangul syllable ga"), None);
-        assert_eq!(character("KAWI SIGN REPHA"), Some('\u{11f02}'));
+    use cucumber::when;
+
+    #[when("the adapter determines the Rust Unicode escape code point")]
+    fn codepoint(world: &mut crate::World) {
+        let input = world.get::<String>();
+        world.put(character(input).map(|c| format!("U+{:04X}", c as u32)).unwrap_or_default());
     }
 }

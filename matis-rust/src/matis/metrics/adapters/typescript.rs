@@ -38,12 +38,12 @@ pub fn select(identity: &CallableIdentity, _request: &ResolutionRequest<'_>, mat
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[test]
-    fn callable_property_inputs() {
-        let source = b"interface API { run: (this: API, x: number, y?: string) => void; value: string }";
-        let mut parser = tree_sitter::Parser::new();
-        parser.set_language(&tree_sitter_language_pack::get_language("typescript").unwrap()).unwrap();
-        let tree = parser.parse(source, None).unwrap();
+    use cucumber::then;
+
+    #[then("the TypeScript adapter counts two callable inputs and leaves the value property unmeasured")]
+    fn inputs(world: &mut crate::World) {
+        let tree = world.get::<tree_sitter::Tree>();
+        let source = world.get::<(String, String)>().1.as_bytes();
         let properties: Vec<_> =
             crate::syntax::walk(tree.root_node()).filter(|n| n.kind() == "property_signature").collect();
         assert_eq!(parameter_count(properties[0], source), Some(2));

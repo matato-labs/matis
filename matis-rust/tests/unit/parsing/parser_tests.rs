@@ -12,8 +12,10 @@ fn source(text: &str) -> SourceFile {
     }
 }
 
-#[test]
-fn native_structure_preserves_identity_metadata_coordinates_and_inheritance() -> Result<()> {
+use cucumber::{gherkin::Step, given, then, when};
+
+#[given("the parser has native metadata for Brew with an unnamed method")]
+fn native(world: &mut crate::World) {
     let item = StructureItem {
         name: Some("Brew".into()),
         kind: StructureKind::Class,
@@ -29,6 +31,13 @@ fn native_structure_preserves_identity_metadata_coordinates_and_inheritance() ->
         }],
         ..Default::default()
     };
+
+    world.put(item);
+}
+
+#[when("the parser assembles symbols for main.py")]
+fn assemble(world: &mut crate::World) -> Result<()> {
+    let item = world.get::<StructureItem>();
     let mut file = ParsedFile {
         source: source(""),
         content_hash: "hash".into(),
@@ -38,7 +47,16 @@ fn native_structure_preserves_identity_metadata_coordinates_and_inheritance() ->
         calls: vec![],
         inheritances: vec![],
     };
-    add_structure(&mut file, &item, ("file:main.py", &[]))?;
+    add_structure(&mut file, item, ("file:main.py", &[]))?;
+
+    world.put(file);
+    Ok(())
+}
+
+#[then("the parser preserves symbol identity, metadata, one-based coordinates and inheritance evidence")]
+fn symbols(world: &mut crate::World) {
+    let file = world.get::<ParsedFile>();
+    let item = world.get::<StructureItem>();
     assert_eq!(file.symbols.len(), 2);
     let outer = &file.symbols[0];
     let inner = &file.symbols[1];
@@ -63,15 +81,27 @@ fn native_structure_preserves_identity_metadata_coordinates_and_inheritance() ->
     assert_eq!(inheritance.target_name, "Base");
     assert_eq!(inheritance.line, 1);
     assert_eq!(inheritance.evidence, "class Brew(Base):");
+}
+
+#[given("the parser receives a service call with 301 accented characters")]
+fn accented(world: &mut crate::World) {
+    let text = format!("\nservice.brew('{}')", "é".repeat(301));
+
+    world.put(source(&text));
+}
+
+#[when("the parser extracts call evidence")]
+fn extract(world: &mut crate::World) -> Result<()> {
+    let source = world.get::<SourceFile>();
+    let tree = syntax::parse(&source.language, &source.source)?;
+    world.put(extract_calls(source, tree.root_node(), get_adapter(&source.language)?));
     Ok(())
 }
 
-#[test]
-fn call_evidence_limits_characters_not_utf8_bytes() -> Result<()> {
-    let text = format!("\nservice.brew('{}')", "é".repeat(301));
-    let source = source(&text);
-    let tree = syntax::parse("python", &source.source)?;
-    let calls = extract_calls(&source, tree.root_node(), get_adapter("python")?);
+#[then("the parser limits evidence to 300 characters but keeps the full byte span and receiver")]
+fn evidence(world: &mut crate::World) -> Result<()> {
+    let calls = world.get::<Vec<Call>>();
+    let text = std::str::from_utf8(&world.get::<SourceFile>().source)?;
     assert_eq!(calls.len(), 1);
     let call = &calls[0];
     assert_eq!(call.name, "brew");
@@ -85,184 +115,19 @@ fn call_evidence_limits_characters_not_utf8_bytes() -> Result<()> {
     Ok(())
 }
 
-fn assert_calls(language: &str, text: &str, expected: &[(&str, &str, Option<&str>, bool, &str)]) -> Result<()> {
-    let source = SourceFile { language: language.to_owned(), ..source(text) };
-    let tree = syntax::parse(language, &source.source)?;
-    let calls = extract_calls(&source, tree.root_node(), get_adapter(language)?);
-    let actual: Vec<_> = calls
-        .iter()
-        .map(|call| {
-            (
-                call.evidence.as_str(),
-                call.name.as_str(),
-                call.qualifier.as_deref(),
-                call.bare_target,
-                call.relationship.as_str(),
-            )
-        })
-        .collect();
-    assert_eq!(actual, expected, "{language}: {text}");
-    Ok(())
-}
-
-#[test]
-fn standard_call_selection_preserves_nested_calls_constructors_and_references() -> Result<()> {
-    for (language, text, expected) in [
-        (
-            "python",
-            "def run():\n    service.brew(inner())\n    Factory()\n",
-            vec![
-                ("service.brew(inner())", "brew", Some("service"), false, "CALLS"),
-                ("inner()", "inner", None, true, "CALLS"),
-                ("Factory()", "Factory", None, true, "CALLS"),
-            ],
-        ),
-        (
-            "go",
-            "package coffee\nfunc run() { service.Brew(inner()); Factory() }",
-            vec![
-                ("service.Brew(inner())", "Brew", Some("service"), false, "CALLS"),
-                ("inner()", "inner", None, true, "CALLS"),
-                ("Factory()", "Factory", None, true, "CALLS"),
-            ],
-        ),
-        (
-            "java",
-            "class Coffee { void run() { service.brew(inner()); new Cup(); Object a = Coffee::brew; Object b = Cup::new; } }",
-            vec![
-                ("service.brew(inner())", "brew", Some("service"), false, "CALLS"),
-                ("inner()", "inner", None, true, "CALLS"),
-                ("new Cup()", "Cup", None, true, "CALLS"),
-                ("Coffee::brew", "brew", Some("Coffee"), false, "REFERENCES"),
-                ("Cup::new", "new", Some("Cup"), false, "REFERENCES"),
-            ],
-        ),
-        (
-            "kotlin",
-            "fun run() { service.brew(inner()); Cup(); val a = Coffee::brew; val b = ::helper }",
-            vec![
-                ("service.brew(inner())", "brew", Some("service"), false, "CALLS"),
-                ("inner()", "inner", None, true, "CALLS"),
-                ("Cup()", "Cup", None, true, "CALLS"),
-                ("Coffee::brew", "brew", Some("Coffee"), false, "REFERENCES"),
-                ("::helper", "helper", None, true, "REFERENCES"),
-            ],
-        ),
-    ] {
-        assert_calls(language, text, &expected)?;
+#[then("the parser reports exactly these calls in order")]
+fn selected(world: &mut crate::World, step: &Step) {
+    let calls = world.get::<Vec<Call>>();
+    let rows = &step.table().unwrap().rows[1..];
+    assert_eq!(calls.len(), rows.len());
+    for (call, row) in calls.iter().zip(rows) {
+        assert_eq!(call.evidence, row[0]);
+        assert_eq!(call.name, row[1]);
+        assert_eq!(call.qualifier.as_deref(), (row[2] != "-").then_some(row[2].as_str()));
+        assert_eq!(call.bare_target, row[3].parse::<bool>().unwrap());
+        assert_eq!(call.relationship, row[4]);
     }
-    Ok(())
 }
-
-#[test]
-fn script_call_selection_keeps_require_members_constructors_and_nested_order() -> Result<()> {
-    for language in ["javascript", "typescript", "tsx"] {
-        assert_calls(
-            language,
-            "const dep = require('coffee'); service.brew(inner()); new cups.Cup(); factory()();",
-            &[
-                ("require('coffee')", "require", None, true, "CALLS"),
-                ("service.brew(inner())", "brew", Some("service"), false, "CALLS"),
-                ("inner()", "inner", None, true, "CALLS"),
-                ("new cups.Cup()", "Cup", Some("cups"), false, "CALLS"),
-                ("factory()()", "factory()", None, false, "CALLS"),
-                ("factory()", "factory", None, true, "CALLS"),
-            ],
-        )?;
-    }
-    for language in ["javascript", "tsx"] {
-        assert_calls(
-            language,
-            "const view = <><Card><Child /></Card><Éclair /><éclair /><_Private /><$Widget /><cards.lower /><ui.cards.Cup /><div /><my-widget /><Upper-tag /></>;",
-            &[
-                ("Card", "Card", None, true, "REFERENCES"),
-                ("Child", "Child", None, true, "REFERENCES"),
-                ("Éclair", "Éclair", None, true, "REFERENCES"),
-                ("éclair", "éclair", None, true, "REFERENCES"),
-                ("_Private", "_Private", None, true, "REFERENCES"),
-                ("$Widget", "$Widget", None, true, "REFERENCES"),
-                ("cards.lower", "lower", Some("cards"), false, "REFERENCES"),
-                ("ui.cards.Cup", "Cup", Some("ui.cards"), false, "REFERENCES"),
-            ],
-        )?;
-    }
-    Ok(())
-}
-
-#[test]
-fn elixir_call_selection_keeps_guard_and_body_calls_but_not_declaration_heads() -> Result<()> {
-    assert_calls(
-        "elixir",
-        r#"defmodule Coffee do
-  alias Coffee.Tools
-  import Tools
-  use Plug
-  require Logger
-  def brew(x \\ default_value()) when is_binary(x) do
-    if ready(), do: serve()
-    unless done(), do: wait()
-    case input() do
-      _ -> inspect()
-    end
-    cond do
-      allowed() -> choose()
-    end
-    with y <- fetch(), do: finish(y)
-    for y <- items(), do: map(y)
-    receive do
-      _ -> handle()
-    end
-    try do
-      attempt()
-    after
-      cleanup()
-    end
-    x |> prepare |> Tools.remote |> pour() |> Tools.finish()
-    x |> (not_a_call)
-    x |> :not_a_call
-  end
-  defp private_head(), do: private_body()
-  defmacro macro_head(x), do: x
-  defmacrop private_macro_head(x), do: x
-  defguard guard_head(x) when is_atom(x)
-  defguardp private_guard_head(x) when is_list(x)
-  defdelegate delegated_head(x), to: Tools
-end
- defprotocol Brewable do
-   def protocol_head(x)
- end
- defimpl Brewable, for: Cup do
-   def protocol_head(x), do: implemented(x)
- end"#,
-        &[
-            ("is_binary(x)", "is_binary", None, true, "CALLS"),
-            ("ready()", "ready", None, true, "CALLS"),
-            ("serve()", "serve", None, true, "CALLS"),
-            ("done()", "done", None, true, "CALLS"),
-            ("wait()", "wait", None, true, "CALLS"),
-            ("input()", "input", None, true, "CALLS"),
-            ("inspect()", "inspect", None, true, "CALLS"),
-            ("allowed()", "allowed", None, true, "CALLS"),
-            ("choose()", "choose", None, true, "CALLS"),
-            ("fetch()", "fetch", None, true, "CALLS"),
-            ("finish(y)", "finish", None, true, "CALLS"),
-            ("items()", "items", None, true, "CALLS"),
-            ("map(y)", "map", None, true, "CALLS"),
-            ("handle()", "handle", None, true, "CALLS"),
-            ("attempt()", "attempt", None, true, "CALLS"),
-            ("cleanup()", "cleanup", None, true, "CALLS"),
-            ("prepare", "prepare", None, true, "CALLS"),
-            ("Tools.remote", "remote", Some("Tools"), false, "CALLS"),
-            ("pour()", "pour", None, true, "CALLS"),
-            ("Tools.finish()", "finish", Some("Tools"), false, "CALLS"),
-            ("private_body()", "private_body", None, true, "CALLS"),
-            ("is_atom(x)", "is_atom", None, true, "CALLS"),
-            ("is_list(x)", "is_list", None, true, "CALLS"),
-            ("implemented(x)", "implemented", None, true, "CALLS"),
-        ],
-    )
-}
-
 fn first_error_full_walk(root: tree_sitter::Node<'_>) -> Option<tree_sitter::Node<'_>> {
     let mut pending = vec![root];
     while let Some(node) = pending.pop() {
@@ -274,57 +139,79 @@ fn first_error_full_walk(root: tree_sitter::Node<'_>) -> Option<tree_sitter::Nod
     None
 }
 
-#[test]
-fn syntax_diagnostic_matches_full_walk_for_nested_errors_and_missing_tokens() -> Result<()> {
-    let mut saw_missing = false;
-    for (language, text) in [
+#[given("the parser has nested errors and missing tokens across grammars")]
+fn diagnostics(world: &mut crate::World) {
+    world.put([
         ("python", "def valid():\n    helper()\n\ndef broken():\n    é = ;\nother = ;\n"),
         ("python", "def brew()\n    pass\n"),
         ("rust", "fn main() { let value = 1 }"),
         ("javascript", "function brew() { helper(); let value = ; }\nother = ;"),
-    ] {
+    ]);
+}
+
+#[when("the parser locates the first syntax issue in each file")]
+fn issues(world: &mut crate::World) -> Result<()> {
+    let mut results = vec![];
+    for (language, text) in world.take::<[(&str, &str); 4]>() {
         let tree = syntax::parse(language, text.as_bytes())?;
-        let first = first_error_full_walk(tree.root_node()).expect("fixture must contain an error or missing token");
-        saw_missing |= first.is_missing();
-        let point = first.start_position();
+        let first = first_error_full_walk(tree.root_node()).unwrap();
+        results.push((syntax_error(tree.root_node()), first.start_position(), first.is_missing()));
+    }
+    world.put(results);
+    Ok(())
+}
+
+#[then("each parser diagnostic matches a complete tree walk including missing tokens")]
+fn compare(world: &mut crate::World) {
+    let results = world.get::<Vec<(Option<String>, tree_sitter::Point, bool)>>();
+    assert!(results.iter().any(|r| r.2));
+    for (actual, point, _) in results {
         assert_eq!(
-            syntax_error(tree.root_node()),
+            *actual,
             Some(format!(
                 "Syntax error at line {}, column {}; analysis may be incomplete.",
                 point.row + 1,
                 point.column + 1
-            )),
-            "{language}: {text}"
+            ))
         );
     }
-    assert!(saw_missing, "fixtures must exercise a missing token");
+}
+
+#[given("the parser receives 10000 valid statements before an error")]
+fn late(world: &mut crate::World) {
+    let text = format!("{}broken = ;\n", "value = helper()\n".repeat(10_000));
+
+    world.put(source(&text));
+}
+
+#[when("the parser checks syntax")]
+fn diagnose(world: &mut crate::World) -> Result<()> {
+    let file = world.get::<SourceFile>();
+    let tree = syntax::parse(&file.language, &file.source)?;
+    world.put(syntax_error(tree.root_node()));
+    world.put(tree);
     Ok(())
 }
 
-#[test]
-#[ignore = "focused repeatable timing; run with --ignored --nocapture --test-threads=1"]
-fn benchmark_late_syntax_error() -> Result<()> {
-    let text = format!("{}broken = ;\n", "value = helper()\n".repeat(10_000));
-    let tree = syntax::parse("python", text.as_bytes())?;
-    let expected = "Syntax error at line 10001, column 9; analysis may be incomplete.";
-    assert_eq!(syntax_error(tree.root_node()).as_deref(), Some(expected));
+#[then(regex = r"^the parser reports the first error at line (\d+) byte column (\d+)$")]
+fn coordinates(world: &mut crate::World, line: usize, column: usize) {
+    assert_eq!(
+        *world.get::<Option<String>>(),
+        Some(format!("Syntax error at line {line}, column {column}; analysis may be incomplete."))
+    );
+}
+
+#[then("the parser reports no syntax issues")]
+fn valid(world: &mut crate::World) {
+    assert!(world.get::<Option<String>>().is_none());
+}
+
+#[then("the parser times 100 repeated diagnostics")]
+fn timing(world: &mut crate::World) {
+    let tree = world.get::<tree_sitter::Tree>();
     let start = std::time::Instant::now();
     for _ in 0..100 {
         std::hint::black_box(syntax_error(std::hint::black_box(tree.root_node())));
     }
     eprintln!("100 diagnostics after 10,000 valid statements: {:?}", start.elapsed());
-    Ok(())
-}
-
-#[test]
-fn syntax_diagnostic_uses_first_error_and_one_based_byte_column() -> Result<()> {
-    let text = "é = ;\nother = ;\n";
-    let tree = syntax::parse("python", text.as_bytes())?;
-    assert_eq!(
-        syntax_error(tree.root_node()).as_deref(),
-        Some("Syntax error at line 1, column 6; analysis may be incomplete.")
-    );
-    let valid = syntax::parse("python", b"run()")?;
-    assert_eq!(syntax_error(valid.root_node()), None);
-    Ok(())
 }

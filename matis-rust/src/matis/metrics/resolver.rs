@@ -354,9 +354,22 @@ mod contract_tests;
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[test]
-    fn empty_repository_is_empty_graph() {
-        let graph = resolve_connections(&ParsedRepository::default()).unwrap();
+    use cucumber::{given, then, when};
+
+    #[given("resolution starts with an empty repository")]
+    fn empty_repository(world: &mut crate::World) {
+        world.put(ParsedRepository::default());
+    }
+
+    #[when("resolution builds the connection graph")]
+    fn build(world: &mut crate::World) {
+        let graph = resolve_connections(world.get::<ParsedRepository>()).unwrap();
+        world.put(graph);
+    }
+
+    #[then("resolution reports no connections or external nodes")]
+    fn empty_graph(world: &mut crate::World) {
+        let graph = world.get::<ResolvedGraph>();
         assert!(graph.connections.is_empty());
         assert!(graph.external_nodes.is_empty());
     }

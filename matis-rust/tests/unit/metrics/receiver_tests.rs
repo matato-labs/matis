@@ -29,10 +29,6 @@ fn bindings(syntax: &Syntax) -> Vec<ReceiverBinding<'_>> {
     syntax.nodes().into_iter().flat_map(|n| syntax.adapter.receiver_bindings(syntax, n)).collect()
 }
 
-fn binding<'a>(entries: &'a [ReceiverBinding<'a>], name: &str) -> &'a ReceiverBinding<'a> {
-    entries.iter().find(|b| b.name == name).unwrap_or_else(|| panic!("Missing receiver {name}: {entries:?}"))
-}
-
 fn resolver(language: &str, source: &str) -> CallResolver {
     let file = crate::parsing::parser::parse_file(parsed(language, source).source).unwrap();
     CallResolver::new(&ParsedRepository { files: vec![file] })
@@ -68,15 +64,48 @@ fn inferred(resolver: &CallResolver, evidence: &str, lookup: (&str, &str)) -> Op
     ReceiverTypes::infer(resolver, &request).map(|types| types.into_iter().map(|s| s.name).collect())
 }
 
-#[test]
-fn cached_bindings_restore_exact_nodes_across_syntax_clones() {
-    let original = syntax("typescript", "class Host { constructor(public dep: pkg.Thing) {} f(input: Thing) {} }");
+use cucumber::{gherkin::Step, given, then, when};
+
+#[given(regex = r"^receiver analysis reads (\w+) source$")]
+fn source_code(world: &mut crate::World, language: String, step: &Step) {
+    world.put((language, format!("{}\n", step.docstring.as_ref().unwrap().trim())));
+}
+
+#[given(regex = r"^receiver analysis reads Python type (\S+)$")]
+fn python_type(world: &mut crate::World, name: String) {
+    world.put(("python".to_owned(), name));
+}
+
+#[given("receiver analysis reads 500 TypeScript functions with an input parameter")]
+fn repeated_input(world: &mut crate::World) {
+    let source =
+        (0..500).map(|index| format!("function f{index}(input: Thing) {{ input.run(); }}\n")).collect::<String>();
+
+    world.put(("typescript".to_owned(), source));
+}
+
+#[when("receiver analysis parses source")]
+fn parse(world: &mut crate::World) {
+    let (language, source) = world.get::<(String, String)>();
+    world.put(syntax(language, source));
+}
+
+#[when("receiver analysis indexes bindings")]
+fn index_bindings(world: &mut crate::World) {
+    parse(world);
+    let original = world.get::<Syntax>();
     let map = [(original.file.source.path.clone(), original.clone())].into();
-    let index = ReceiverTypes::new(&map);
+    world.put(ReceiverTypes::new(&map));
+}
+
+#[then("receiver lookup on a clone with no adapter preserves every declaration and scope")]
+fn cached_bindings(world: &mut crate::World) {
+    let original = world.get::<Syntax>();
+    let index = world.get::<ReceiverTypes>();
     let mut cloned = original.clone();
     // A different extraction policy must not change the already cached declarations.
     cloned.adapter = get_resolution_adapter("unknown");
-    let expected = bindings(&original);
+    let expected = bindings(original);
     let restored = index.bindings_for(&cloned);
     assert_eq!(expected.len(), restored.len());
     for (left, right) in expected.iter().zip(&restored) {
@@ -90,13 +119,12 @@ fn cached_bindings_restore_exact_nodes_across_syntax_clones() {
     }
 }
 
-#[test]
-fn named_receiver_lookup_preserves_full_index_order_and_scope_boundaries() {
-    let source =
-        (0..500).map(|index| format!("function f{index}(input: Thing) {{ input.run(); }}\n")).collect::<String>();
-    let syntax = syntax("typescript", &source);
-    let index = ReceiverTypes::new(&[(syntax.file.source.path.clone(), syntax.clone())].into());
-    let all = index.bindings_for(&syntax);
+#[then("receiver lookup at the last call matches the full index and excludes missing or out-of-scope bindings")]
+fn scoped_lookup(world: &mut crate::World) {
+    let (_, source) = world.get::<(String, String)>();
+    let syntax = world.get::<Syntax>();
+    let index = world.get::<ReceiverTypes>();
+    let all = index.bindings_for(syntax);
     let position = source.rfind("input.run").unwrap();
     let expected: Vec<_> = all
         .iter()
@@ -104,19 +132,19 @@ fn named_receiver_lookup_preserves_full_index_order_and_scope_boundaries() {
             binding.name == "input" && binding.scope.start_byte() <= position && position < binding.scope.end_byte()
         })
         .collect();
-    let selected = index.bindings_at(&syntax, "input", position);
+    let selected = index.bindings_at(syntax, "input", position);
     assert_eq!(selected.len(), 1);
     assert_eq!(expected.len(), selected.len());
     assert_eq!(selected[0].annotation, expected[0].annotation);
     assert_eq!(selected[0].scope, expected[0].scope);
     assert_eq!(selected[0].node, expected[0].node);
-    assert!(index.bindings_at(&syntax, "input", source.len()).is_empty());
-    assert!(index.bindings_at(&syntax, "missing", position).is_empty());
+    assert!(index.bindings_at(syntax, "input", source.len()).is_empty());
+    assert!(index.bindings_at(syntax, "missing", position).is_empty());
 }
 
-#[test]
-fn type_names_strip_only_supported_wrappers() {
-    let syntax = syntax("rust", "fn f(a: &'a pkg::Thing<T>, b: (A, B), c: &mut Thing) {}\n");
+#[then("receiver types retain the qualified generic name but reject tuples, mutable references and missing types")]
+fn rust_types(world: &mut crate::World) {
+    let syntax = world.get::<Syntax>();
     let parameters: Vec<_> = syntax.nodes().into_iter().filter(|n| n.kind() == "parameter").collect();
     let names: Vec<_> =
         parameters.into_iter().map(|n| receiver_syntax::type_name(field(n, &["type"]), &syntax.source)).collect();
@@ -124,160 +152,71 @@ fn type_names_strip_only_supported_wrappers() {
     assert_eq!(receiver_syntax::type_name(None, &syntax.source), None);
 }
 
-#[test]
-fn type_names_match_python_unicode_word_rules() {
-    for (source, expected) in [("变量", Some("变量")), ("a\u{301}", None), ("x²", Some("x²")), ("a_b", Some("a_b"))]
-    {
-        let syntax = syntax("python", source);
-        let root = syntax.root().unwrap();
-        let node = walk(root).find(|n| n.start_byte() == 0 && n.end_byte() == source.len()).unwrap();
-        assert_eq!(receiver_syntax::type_name(Some(node), &syntax.source).as_deref(), expected, "{source}");
+#[then(regex = r"^receiver type name is (\S+)$")]
+fn unicode_type(world: &mut crate::World, expected: String) {
+    let syntax = world.get::<Syntax>();
+    let root = syntax.root().unwrap();
+    let node = walk(root).find(|n| n.start_byte() == 0 && n.end_byte() == syntax.source.len()).unwrap();
+    assert_eq!(receiver_syntax::type_name(Some(node), &syntax.source), (expected != "unknown").then_some(expected));
+}
+
+struct BindingFacts {
+    name: String,
+    annotation: Option<String>,
+    member: bool,
+    inferred: bool,
+    static_: bool,
+}
+
+#[when("receiver analysis collects bindings")]
+fn collect(world: &mut crate::World) {
+    parse(world);
+    let facts = bindings(world.get::<Syntax>())
+        .into_iter()
+        .map(|b| BindingFacts {
+            name: b.name,
+            annotation: b.annotation,
+            member: b.member,
+            inferred: b.inferred,
+            static_: b.static_,
+        })
+        .collect::<Vec<_>>();
+    world.put(facts);
+}
+
+#[then("receiver bindings satisfy")]
+fn binding_properties(world: &mut crate::World, step: &Step) {
+    let facts = world.get::<Vec<BindingFacts>>();
+    for row in step.table.as_ref().unwrap().rows.iter().skip(1) {
+        let entry = facts.iter().find(|f| f.name == row[0]);
+        if row[1] == "absent" {
+            assert!(entry.is_none(), "Unexpected binding {}", row[0]);
+            continue;
+        }
+        let fact = entry.unwrap_or_else(|| panic!("Missing binding {}", row[0]));
+        assert_property(fact, &row[1]);
     }
 }
 
-#[test]
-fn java_parameters_fields_var_and_static_flags() {
-    let syntax = syntax(
-        "java",
-        "class Host { static Thing shared; Thing field; void f(Thing input) { var local = new Thing(); } }",
-    );
-    let entries = bindings(&syntax);
-    assert!(binding(&entries, "shared").static_);
-    assert!(binding(&entries, "field").member);
-    assert!(!binding(&entries, "input").member);
-    let local = binding(&entries, "local");
-    assert!(local.inferred);
-    assert_eq!(local.annotation.as_deref(), Some("Thing"));
-}
-
-#[test]
-fn kotlin_class_parameters_and_properties() {
-    let syntax = syntax(
-        "kotlin",
-        "class Host(val field: Thing, plain: Thing) { val local: Thing = Thing()\n fun f(input: Thing) {} }",
-    );
-    let entries = bindings(&syntax);
-    assert!(binding(&entries, "field").member);
-    assert!(binding(&entries, "local").member);
-    assert_eq!(binding(&entries, "input").annotation.as_deref(), Some("Thing"));
-    assert!(!entries.iter().any(|b| b.name == "plain"));
-}
-
-#[test]
-fn python_members_and_constructor_injection() {
-    let syntax = syntax(
-        "python",
-        "class Host:\n field: Thing\n def __init__(self, input: Thing):\n  self.dep = input\n def f(self):\n  self.late = Thing()\n",
-    );
-    let entries = bindings(&syntax);
-    assert!(binding(&entries, "field").member);
-    let dep = binding(&entries, "dep");
-    assert_eq!(dep.annotation.as_deref(), Some("Thing"));
-    assert!(dep.inferred && dep.member);
-    assert!(binding(&entries, "late").annotation.is_none());
-}
-
-#[test]
-fn injection_rejects_reassigned_parameters() {
-    let syntax = syntax("typescript", "class Host { constructor(input: Thing) { input = other; this.dep = input; } }");
-    let entries = bindings(&syntax);
-    assert_eq!(binding(&entries, "dep").annotation, None);
-}
-
-#[test]
-fn script_parameter_properties_and_inference() {
-    let syntax = syntax(
-        "typescript",
-        "class Host { static shared: Thing; constructor(public dep: Thing) {} f(input: Thing) { let local = new Thing(); } }",
-    );
-    let entries = bindings(&syntax);
-    assert!(binding(&entries, "shared").static_);
-    assert!(binding(&entries, "dep").member);
-    assert_eq!(binding(&entries, "input").annotation.as_deref(), Some("Thing"));
-    assert_eq!(binding(&entries, "local").annotation.as_deref(), Some("Thing"));
-}
-
-#[test]
-fn go_short_declarations_pair_only_one_value_per_name() {
-    let syntax = syntax("go", "package p\nfunc f(a, b Thing) { x, y := Thing{}, Other{}; u, v := pair() }\n");
-    let entries = bindings(&syntax);
-    for name in ["a", "b", "x"] {
-        assert_eq!(binding(&entries, name).annotation.as_deref(), Some("Thing"));
-    }
-    assert_eq!(binding(&entries, "y").annotation.as_deref(), Some("Other"));
-    for name in ["u", "v"] {
-        assert!(binding(&entries, name).annotation.is_none());
+fn assert_property(fact: &BindingFacts, property: &str) {
+    match property {
+        "static" => assert!(fact.static_),
+        "member" => assert!(fact.member),
+        "nonmember" => assert!(!fact.member),
+        "inferred" => assert!(fact.inferred),
+        "unknown" => assert!(fact.annotation.is_none()),
+        name => assert_eq!(fact.annotation.as_deref(), Some(name)),
     }
 }
 
-#[test]
-fn rust_ignores_destructured_let_and_infers_struct_literals() {
-    let syntax = syntax(
-        "rust",
-        "struct Host { field: Thing } fn f(input: Thing) { let local = Thing {}; let (x, y) = pair(); }",
-    );
-    let entries = bindings(&syntax);
-    assert!(binding(&entries, "field").member);
-    assert_eq!(binding(&entries, "local").annotation.as_deref(), Some("Thing"));
-    assert_eq!(binding(&entries, "input").annotation.as_deref(), Some("Thing"));
-    assert!(!entries.iter().any(|b| b.name == "x" || b.name == "y"));
-}
-
-#[test]
-fn receiver_inference_distinguishes_absent_and_unsafe_types() {
-    let resolver = resolver(
-        "python",
-        "class Thing:\n def run(self): pass\ndef f(x: Thing):\n x.run()\n unknown.run()\n missing = factory()\n missing.run()\n",
-    );
-    assert_eq!(inferred(&resolver, "x.run()", ("x", "run")), Some(vec!["Thing".into()]));
-    assert_eq!(inferred(&resolver, "unknown.run()", ("unknown", "run")), None);
-    assert_eq!(inferred(&resolver, "missing.run()", ("missing", "run")), Some(vec![]));
-    let call = call(&resolver, "x.run()");
-    let request = ResolutionRequest {
-        file: &resolver.files[&call.file_path],
-        call: &call,
-        owner: resolver.owner(&call),
-        name: "run".into(),
-        qualifier: Some("x".into()),
-    };
-    let members = ReceiverTypes::resolve(&resolver, &request).unwrap();
-    assert_eq!(members.len(), 1);
-    assert_eq!(members[0].name, "run");
-}
-
-#[test]
-fn inference_rejects_conditional_and_later_bindings() {
-    for body in [" if flag:\n  x = Thing()\n x.run()", " x.run()\n x = Thing()", " if flag:\n  x: Thing\n x.run()"] {
-        let resolver = resolver("python", &format!("class Thing:\n def run(self): pass\ndef f():\n{body}\n"));
-        assert_eq!(inferred(&resolver, "x.run()", ("x", "run")), Some(vec![]), "{body}");
-    }
-}
-
-#[test]
-fn explicit_annotations_must_match_known_initializers() {
-    for (value, expected) in
-        [("Thing()", vec!["Thing".to_owned()]), ("Other()", vec![]), ("factory()", vec![]), ("None", vec![])]
-    {
-        let resolver = resolver(
-            "python",
-            &format!(
-                "class Thing:\n def run(self): pass\nclass Other: pass\ndef f():\n x: Thing = {value}\n x.run()\n"
-            ),
-        );
-        assert_eq!(inferred(&resolver, "x.run()", ("x", "run")), Some(expected), "{value}");
-    }
-}
-
-#[test]
-fn nearest_binding_prefers_declared_over_inferred() {
-    let resolver = resolver("python", "class Thing:\n def run(self): pass\ndef f(x: Thing):\n x = Thing()\n x.run()\n");
-    let inference = ReceiverInference::new(&resolver);
-    let bindings = inference.bindings(resolver.files.keys().next().unwrap());
-    let entries: Vec<_> = bindings.iter().filter(|b| b.name == "x").collect();
-    let nearest = ReceiverInference::nearest(entries);
-    assert_eq!(nearest.len(), 1);
-    assert!(!nearest[0].inferred);
-    assert_eq!(inferred(&resolver, "x.run()", ("x", "run")), Some(vec![]));
+#[then("receiver writes include a.b without its components and both unpacked names with the whole pattern")]
+fn assignment_names(world: &mut crate::World) {
+    let syntax = world.get::<Syntax>();
+    let assignments: Vec<_> = syntax.nodes().into_iter().filter(|n| n.kind() == "assignment").collect();
+    assert_eq!(ReceiverInference::write_names(syntax, assignments[0]), ["a.b".to_owned()].into());
+    let writes = ReceiverInference::write_names(syntax, assignments[1]);
+    assert!(writes.contains("x") && writes.contains("y") && writes.contains("x,y"));
+    assert_eq!(named_children(assignments[0])[0].kind(), "attribute");
 }
 
 fn path_written_for(resolver: &CallResolver, evidence: &str, receiver: bool) -> bool {
@@ -292,96 +231,79 @@ fn path_written_for(resolver: &CallResolver, evidence: &str, receiver: bool) -> 
     ReceiverInference::new(resolver).path_written(&request, receiver)
 }
 
-#[test]
-fn expanding_alias_cycles_check_observed_member_writes() {
-    let cases = [
-        ("x = x.field", "", false),
-        ("x = x.field", "x.field.run = other", true),
-        ("x = x.field", "x.b.a.run = other", false),
-        ("x = y.a\n y = x.b", "", false),
-        ("x = y.a\n y = x.b", "x.field.run = other", false),
-        ("x = y.a\n y = x.b", "x.b.a.run = other", true),
-        ("x = x.a\n x = x.b", "", false),
-        ("x = x.a\n x = x.b", "x.field.run = other", false),
-        ("x = x.a\n x = x.b", "x.b.a.run = other", true),
-    ];
-    for (aliases, write, expected) in cases {
-        let resolver = resolver(
-            "python",
-            &format!("class Thing:\n def run(self): pass\ndef f(x: Thing):\n {aliases}\n {write}\n x.run()\n"),
-        );
-        assert_eq!(path_written_for(&resolver, "x.run()", false), expected, "{aliases}; {write}");
-        assert!(path_written_for(&resolver, "x.run()", true));
-        assert_eq!(inferred(&resolver, "x.run()", ("x", "run")), Some(vec![]));
-    }
+#[given(regex = r"^receiver analysis initializes Python x annotated Thing with (\S+)$")]
+fn initialized(world: &mut crate::World, value: String) {
+    let source =
+        format!("class Thing:\n def run(self): pass\nclass Other: pass\ndef f():\n x: Thing = {value}\n x.run()\n");
+    world.put(("python".to_owned(), source));
 }
 
-#[test]
-fn unrelated_expanding_cycles_do_not_block_safe_receivers() {
-    let resolver = resolver(
-        "python",
-        "class Thing:\n def run(self): pass\ndef f(x: Thing):\n y = y.field\n y = z.a\n z = y.b\n x.run()\n",
-    );
-    assert!(!path_written_for(&resolver, "x.run()", false));
-    assert!(!path_written_for(&resolver, "x.run()", true));
-    assert_eq!(inferred(&resolver, "x.run()", ("x", "run")), Some(vec!["Thing".into()]));
+fn typed_function(world: &mut crate::World, body: String) {
+    let body = body.replace("; ", "\n ");
+    let source = format!("class Thing:\n def run(self): pass\ndef f(x: Thing):\n {body}\n");
+    world.put(("python".to_owned(), source));
 }
 
-#[test]
-fn replacing_an_alias_of_a_member_does_not_write_that_member() {
-    let resolver = resolver(
-        "python",
-        "class Thing:\n def run(self): pass\ndef f(x: Thing):\n alias = x.run\n alias = other\n x.run()\n",
-    );
-    assert!(!path_written_for(&resolver, "x.run()", false));
-    assert!(!path_written_for(&resolver, "x.run()", true));
-    assert_eq!(inferred(&resolver, "x.run()", ("x", "run")), Some(vec!["Thing".into()]));
+#[given(regex = r"^receiver analysis sees Python aliases (.+) with member write (\S+)$")]
+fn alias_writes(world: &mut crate::World, aliases: String, write: String) {
+    let assignment = if write == "none" { String::new() } else { format!("{write}.run = other") };
+    typed_function(world, format!("{aliases}\n {assignment}\n x.run()"));
 }
 
-#[test]
-fn receiver_and_alias_member_writes_reject_identity() {
-    for statement in ["x = Thing()", "x.run = other", "alias = x\n alias.run = other", "Thing.run = other"] {
-        let resolver = resolver(
-            "python",
-            &format!("class Thing:\n def run(self): pass\ndef f(x: Thing):\n x.run()\n {statement}\n"),
-        );
-        assert_eq!(inferred(&resolver, "x.run()", ("x", "run")), Some(vec![]), "{statement}");
-    }
+#[given(regex = r"^receiver analysis sees a Python call on typed x followed by (.+)$")]
+fn later_writes(world: &mut crate::World, statement: String) {
+    typed_function(world, format!("x.run()\n {statement}"));
 }
 
-#[test]
-fn field_chain_uses_unique_declared_member_type() {
-    let resolver = resolver(
-        "python",
-        "class Thing:\n def run(self): pass\nclass Host:\n dep: Thing\ndef f(host: Host):\n host.dep.run()\n",
-    );
-    assert_eq!(inferred(&resolver, "host.dep.run()", ("host.dep", "run")), Some(vec!["Thing".into()]));
+#[when(regex = r"^receiver analysis infers the type for (\S+)\.run\(\)$")]
+fn infer(world: &mut crate::World, qualifier: String) {
+    let (language, source) = world.get::<(String, String)>();
+    let resolver = resolver(language, source);
+    let result = inferred(&resolver, &format!("{qualifier}.run()"), (&qualifier, "run"));
+    world.put(resolver);
+    world.put(result);
 }
 
-#[test]
-fn java_trusted_field_constructor_injection_is_not_reassignment() {
-    let resolver = resolver(
-        "java",
-        "class Thing { void run() {} } class Host { Thing dep; Host(Thing input) { this.dep = input; } void f() { dep.run(); } }",
-    );
-    assert_eq!(inferred(&resolver, "dep.run()", ("dep", "run")), Some(vec!["Thing".into()]));
+#[then(regex = r"^receiver inference returns (\w+)$")]
+fn inference_result(world: &mut crate::World, expected: String) {
+    let expected = match expected.as_str() {
+        "absent" => None,
+        "unsafe" => Some(vec![]),
+        _ => Some(vec![expected]),
+    };
+    assert_eq!(world.get::<Option<Vec<String>>>(), &expected);
 }
 
-#[test]
-fn script_identity_write_through_prototype_rejects_instance_type() {
-    let resolver = resolver(
-        "typescript",
-        "class Thing { run() {} } function f() { const x = new Thing(); x.run(); Thing.prototype.run = other; }",
-    );
-    assert_eq!(inferred(&resolver, "x.run()", ("x", "run")), Some(vec![]));
+#[then("receiver resolution finds one run method on x")]
+fn member(world: &mut crate::World) {
+    let resolver = world.get::<CallResolver>();
+    let call = call(resolver, "x.run()");
+    let request = ResolutionRequest {
+        file: &resolver.files[&call.file_path],
+        call: &call,
+        owner: resolver.owner(&call),
+        name: "run".into(),
+        qualifier: Some("x".into()),
+    };
+    let members = ReceiverTypes::resolve(resolver, &request).unwrap();
+    assert_eq!(members.len(), 1);
+    assert_eq!(members[0].name, "run");
 }
 
-#[test]
-fn member_write_names_include_full_path_but_not_nested_member_names() {
-    let syntax = syntax("python", "def f():\n a.b = value\n x, y = pair()\n");
-    let assignments: Vec<_> = syntax.nodes().into_iter().filter(|n| n.kind() == "assignment").collect();
-    assert_eq!(ReceiverInference::write_names(&syntax, assignments[0]), ["a.b".to_owned()].into());
-    let writes = ReceiverInference::write_names(&syntax, assignments[1]);
-    assert!(writes.contains("x") && writes.contains("y") && writes.contains("x,y"));
-    assert_eq!(named_children(assignments[0])[0].kind(), "attribute");
+#[then("receiver lookup prefers the declared binding of x over the inferred one")]
+fn nearest(world: &mut crate::World) {
+    let resolver = world.get::<CallResolver>();
+    let inference = ReceiverInference::new(resolver);
+    let bindings = inference.bindings(resolver.files.keys().next().unwrap());
+    let entries: Vec<_> = bindings.iter().filter(|b| b.name == "x").collect();
+    let nearest = ReceiverInference::nearest(entries);
+    assert_eq!(nearest.len(), 1);
+    assert!(!nearest[0].inferred);
+}
+
+#[then(regex = r"^receiver write detection for x is (true|false) and for x\.run is (true|false)$")]
+fn written(world: &mut crate::World, receiver: bool, member: bool) {
+    let resolver = world.get::<CallResolver>();
+    assert_eq!(path_written_for(resolver, "x.run()", false), member);
+    assert_eq!(path_written_for(resolver, "x.run()", true), receiver);
 }

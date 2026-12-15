@@ -81,14 +81,25 @@ fn prompt(targets: &Map<String, Value>) -> Result<Option<Map<String, Value>>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use cucumber::{given, then, when};
     use serde_json::json;
-    #[test]
-    fn selection_preserves_request_order_and_rejects_empty_or_unknown_names() {
-        let targets = json!({"z": {}, "a": {}}).as_object().unwrap().clone();
-        assert_eq!(parse("a,z,a", &targets).unwrap().keys().collect::<Vec<_>>(), ["a", "z"]);
-        assert_eq!(parse("all", &targets).unwrap(), targets);
-        for value in ["", "a,", "all,a", "missing"] {
-            assert!(parse(value, &targets).is_err(), "{value}");
-        }
+    #[given("CLI mutation targets z and a are configured")]
+    fn configured(world: &mut crate::World) {
+        world.put(json!({"z": {}, "a": {}}).as_object().unwrap().clone());
+    }
+    #[when(regex = r"^CLI selects mutation targets '(.*)'$")]
+    fn select(world: &mut crate::World, names: String) {
+        let selection = parse(&names, world.get());
+        world.put(selection);
+    }
+    #[then(regex = r"^CLI runs mutation targets in order (.+)$")]
+    fn ordered(world: &mut crate::World, names: String) {
+        let targets = world.take::<Result<Map<String, Value>>>().unwrap();
+        assert_eq!(targets.keys().collect::<Vec<_>>(), names.split(',').collect::<Vec<_>>());
+        assert!(targets.iter().all(|(name, v)| world.get::<Map<String, Value>>()[name] == *v));
+    }
+    #[then("CLI rejects the target list")]
+    fn rejected(world: &mut crate::World) {
+        assert!(world.get::<Result<Map<String, Value>>>().is_err());
     }
 }

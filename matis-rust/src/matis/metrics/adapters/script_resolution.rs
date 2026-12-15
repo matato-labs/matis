@@ -312,8 +312,16 @@ pub fn executable_implementation(
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[test]
-    fn receiver_scope_cache_preserves_equal_span_identity_and_insertion_order() {
+    use cucumber::{given, then, when};
+
+    #[when("the adapter determines the write status for self.run")]
+    fn write(world: &mut crate::World) {
+        let input = world.get::<String>();
+        world.put(member_write(input, &BTreeSet::from(["self".to_owned()]), "run").to_string());
+    }
+
+    #[given("the script adapter has a Python class spanning the entire module")]
+    fn cache_fixture(world: &mut crate::World) {
         let file = crate::parsing::parser::parse_file(crate::domain::models::SourceFile {
             path: "scope.py".into(),
             absolute_path: "/project/scope.py".into(),
@@ -321,12 +329,26 @@ mod tests {
             source: b"class C: pass".to_vec(),
         })
         .unwrap();
+        world.put(file);
+    }
+
+    #[when("the script adapter indexes the class scope")]
+    fn cache_observe(world: &mut crate::World) {
+        world.put(Syntax::new(
+            world.get::<crate::domain::models::ParsedFile>(),
+            super::super::adapter_for_language("python"),
+        ));
+    }
+
+    #[then("the script adapter preserves both equal spans in order across cache copies")]
+    fn cache(world: &mut crate::World) {
+        let file = world.get::<crate::domain::models::ParsedFile>();
         let parent = file.symbols.iter().find(|s| s.kind == "class").unwrap();
-        let syntax = Syntax::new(&file, super::super::adapter_for_language("python"));
-        let groups = scope_groups(&syntax, parent);
+        let syntax = world.get::<Syntax>();
+        let groups = scope_groups(syntax, parent);
         assert_eq!(groups.iter().map(|(scope, _)| scope.kind()).collect::<Vec<_>>(), ["module", "class_definition"]);
         assert_eq!(groups[0].0.byte_range(), groups[1].0.byte_range());
-        let initial = receiver_scopes(&syntax, parent);
+        let initial = receiver_scopes(syntax, parent);
         assert_eq!(syntax.receiver_scope_cache.lock().unwrap().len(), 1);
         let cloned = syntax.clone();
         assert!(std::sync::Arc::ptr_eq(&syntax.receiver_scope_cache, &cloned.receiver_scope_cache));
@@ -334,14 +356,5 @@ mod tests {
         assert_eq!(initial.len(), restored.len());
         assert_eq!(restored[0].0[0].kind(), "module");
         assert_eq!(restored[1].0[0].kind(), "class_definition");
-    }
-    #[test]
-    fn writes_include_index_and_receiver_replacement() {
-        let receivers = BTreeSet::from(["self".to_owned()]);
-        assert!(member_write("self . run", &receivers, "run"));
-        assert!(member_write("self\u{1c}.run", &receivers, "run"));
-        assert!(member_write("self[key]", &receivers, "run"));
-        assert!(member_write("self", &receivers, "run"));
-        assert!(!member_write("self.other", &receivers, "run"));
     }
 }

@@ -179,35 +179,52 @@ mod tests {
             inheritances: vec![],
         }
     }
-    #[test]
-    fn resolves_only_unique_direct_files_and_directory_packages() {
-        let source = file("main.js");
-        let request = ImportRequest { file: &source, path: "./a".into(), position: None, source: String::new() };
-        assert_eq!(relative_targets(&request, &[file("a.js")], true)[0].source.path, "a.js");
-        assert!(relative_targets(&request, &[file("a.js"), file("a.ts")], true).is_empty());
+    use cucumber::{given, then, when};
+
+    #[when("the adapter determines the generic import path")]
+    fn path(world: &mut crate::World) {
+        let input = world.get::<String>();
+        world.put(import_path(input));
+    }
+
+    #[when("the adapter determines the last quoted path")]
+    fn quoted(world: &mut crate::World) {
+        let input = world.get::<String>();
+        world.put(quoted_path(input).unwrap_or_default());
+    }
+
+    #[when("the adapter determines the namespace for module a")]
+    fn namespace(world: &mut crate::World) {
+        let input = world.get::<String>();
+        world.put(namespace_binding(input, "a").unwrap_or_default());
+    }
+
+    #[given("the adapter imports a relative module a from main.js")]
+    fn packages_fixture(world: &mut crate::World) {
+        world.put(file("main.js"));
+    }
+
+    #[when("the adapter compares direct files and directory packages")]
+    fn packages_observe(world: &mut crate::World) {
+        let source = world.get::<ParsedFile>();
+        let request = ImportRequest { file: source, path: "./a".into(), position: None, source: String::new() };
         let files = vec![file("a/index.js"), file("a/other.js")];
-        assert_eq!(relative_targets(&request, &files, true).len(), 1);
-        assert_eq!(relative_targets(&request, &files, false).len(), 2);
+        world.put((
+            relative_targets(&request, &[file("a.js")], true)[0].source.path.clone(),
+            relative_targets(&request, &[file("a.js"), file("a.ts")], true).len(),
+            relative_targets(&request, &files, true).len(),
+            relative_targets(&request, &files, false).len(),
+        ));
+        world.put(files);
+    }
+
+    #[then("the adapter resolves only unique paths and groups sibling files by package")]
+    fn packages(world: &mut crate::World) {
+        assert_eq!(*world.get::<(String, usize, usize, usize)>(), ("a.js".into(), 0, 1, 2));
+        let files = world.take::<Vec<ParsedFile>>();
+        assert_eq!(path_target_key(&[]), None);
         assert_eq!(path_target_key(&files), Some("module:a".into()));
         assert_eq!(package_targets("a", &files).len(), 2);
         assert!(package_targets("a", &[file("x/a/f.js"), file("y/a/f.js")]).is_empty());
-    }
-    #[test]
-    fn import_word_classes_match_python_unicode_categories() {
-        assert_eq!(import_path("import a\u{301}.b"), "a");
-        assert_eq!(import_path("x\u{301}import foo"), "foo");
-        assert_eq!(import_path("import a².b"), "a².b");
-        assert_eq!(import_path("import\u{1f}a"), "a");
-        assert_eq!(namespace_binding("as x\u{301}", "a"), Some("x".into()));
-    }
-    #[test]
-    fn extracts_paths_and_namespaces() {
-        assert_eq!(import_path("#include <sys/a.h>"), "sys/a.h");
-        assert_eq!(quoted_path("import x from 'a'; 'b'"), Some("b".into()));
-        assert_eq!(namespace_binding("import * as x from 'a'", "a"), Some("x".into()));
-        assert_eq!(namespace_binding("from a import b", "a"), None);
-        assert_eq!(namespace_binding("_ \"a\"", "a"), Some("_".into()));
-        assert_eq!(namespace_binding(". \"a\"", "a"), None);
-        assert_eq!(path_target_key(&[]), None);
     }
 }

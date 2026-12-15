@@ -1,3 +1,5 @@
+use crate::World;
+use cucumber::{given, then, when};
 use matis::metrics::{
     check::build_check,
     config::{validate_config, validate_project_config},
@@ -14,67 +16,13 @@ fn report(nodes: Vec<Value>) -> Value {
     json!({"nodes": nodes, "summary": {"circularImportGroups": 0}, "circularImports": [], "diagnostics": []})
 }
 
-fn rules(report: &Value, config: Value) -> Vec<String> {
-    build_check(report, &config).unwrap()["findings"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|finding| finding["rule"].as_str().unwrap().to_owned())
-        .collect()
+#[given("a metrics module with 31 incoming and 21 outgoing dependencies")]
+fn module(world: &mut World) {
+    world.put(report(vec![node("src", "module", (31, 21))]));
 }
 
-#[test]
-fn file_fan_limits_are_inclusive_and_nullable() {
-    for (incoming, outgoing, expected) in [
-        (30, 20, vec![]),
-        (31, 20, vec!["maxFanIn"]),
-        (30, 21, vec!["maxFanOut"]),
-        (31, 21, vec!["maxFanIn", "maxFanOut"]),
-    ] {
-        let report = report(vec![node("a.py", "file", (incoming, outgoing))]);
-        assert_eq!(rules(&report, json!({"maxFileLines": null})), expected);
-        assert!(rules(&report, json!({"maxFileLines": null, "maxFanIn": null, "maxFanOut": null})).is_empty());
-    }
-    let report = report(vec![node("a.py", "file", (1, 1))]);
-    assert_eq!(rules(&report, json!({"maxFileLines": null, "maxFanIn": 0, "maxFanOut": 0})), ["maxFanIn", "maxFanOut"]);
-}
-
-#[test]
-fn fan_rules_do_not_apply_to_modules_or_change_existing_module_rules() {
-    let report = report(vec![node("src", "module", (31, 21))]);
-    assert!(rules(&report, json!({})).is_empty());
-    assert_eq!(
-        rules(&report, json!({"fanExclude": ["**"], "maxChangeImpact": 1, "maxInstability": 0})),
-        ["maxChangeImpact", "maxInstability"]
-    );
-}
-
-#[test]
-fn exclusions_use_root_relative_gitignore_rules_without_skipping_other_checks() {
-    for (patterns, path, excluded) in [
-        (json!(["/src/a.py"]), "src/a.py", true),
-        (json!(["/src/a.py"]), "nested/src/a.py", false),
-        (json!(["src/**/*.py"]), "src/nested/a.py", true),
-        (json!(["src/"]), "src/nested/a.py", true),
-        (json!(["*.py", "!src/a.py"]), "src/a.py", false),
-        (json!(["*.py", "!src/a.py", "src/a.py"]), "src/a.py", true),
-    ] {
-        let mut report = report(vec![node(path, "file", (31, 21))]);
-        report["diagnostics"] = json!([{"path": path, "message": "Parse failed"}]);
-        let before = report.clone();
-        let actual = rules(&report, json!({"fanExclude": patterns, "maxChangeImpact": 1, "maxInstability": 0}));
-        let mut expected = vec!["maxFileLines", "maxChangeImpact", "maxInstability"];
-        if !excluded {
-            expected.extend(["maxFanIn", "maxFanOut"]);
-        }
-        expected.push("analysis");
-        assert_eq!(actual, expected, "{path}: {patterns}");
-        assert_eq!(report, before);
-    }
-}
-
-#[test]
-fn excluded_files_still_contribute_to_peer_counts() {
+#[given("a metrics dependency from src/a.py to src/b.py")]
+fn peers(world: &mut World) {
     use matis::metrics::dependency_metrics::dependency_metrics;
     let metrics = dependency_metrics(&json!({"nodes": ["src/a.py", "src/b.py"], "edges": [
         {"sourceStableKey": "src/a.py", "targetStableKey": "src/b.py"}
@@ -87,54 +35,82 @@ fn excluded_files_still_contribute_to_peer_counts() {
             node
         })
         .collect();
-    let check = build_check(
-        &report(nodes),
-        &json!({"maxFileLines": null,
-        "maxFanIn": 0, "maxFanOut": 0, "fanExclude": ["src/a.py"]}),
-    )
-    .unwrap();
+    world.put(report(nodes));
+}
+
+#[then("metrics reports only one incoming dependency for src/b.py")]
+fn count(world: &mut World) {
+    let check = world.get::<Findings>();
+    let check = &check.0;
     assert_eq!(check["findings"].as_array().unwrap().len(), 1);
     assert_eq!(check["findings"][0]["rule"], "maxFanIn");
     assert_eq!(check["findings"][0]["subject"], "src/b.py");
     assert_eq!(check["findings"][0]["actual"], 1);
 }
 
-#[test]
-fn fan_config_defaults_and_validation_apply_at_both_boundaries() {
-    for validate in [validate_config, validate_project_config] {
-        let defaults = validate(&json!({})).unwrap();
+#[when("metrics validates both configuration formats")]
+fn both(world: &mut World) {
+    let config = world.get::<Value>();
+    world.put([validate_config(config), validate_project_config(config)].map(|r| r.map_err(|e| e.to_string())));
+}
+
+#[then("both metrics formats allow 30 incoming and 20 outgoing dependencies with no exclusions")]
+fn defaults(world: &mut World) {
+    for result in world.get::<Validation>() {
+        let defaults = result.as_ref().unwrap();
         assert_eq!(defaults["maxFanIn"], 30);
         assert_eq!(defaults["maxFanOut"], 20);
         assert_eq!(defaults["fanExclude"], json!([]));
     }
-    for rule in ["maxFanIn", "maxFanOut"] {
-        check_limit_config(rule);
-    }
-    for invalid in [
-        json!(null),
-        json!("*.py"),
-        json!({}),
-        json!([1]),
-        json!([true]),
-        json!(["!"]),
-        json!(["bad\\"]),
-        json!(["[z-a]"]),
-    ] {
-        assert_invalid_config(&json!({"fanExclude": invalid}), "fanExclude");
-    }
 }
 
-fn check_limit_config(rule: &str) {
-    for valid in [json!(null), json!(0), json!(30)] {
-        assert_eq!(validate_config(&json!({rule: valid})).unwrap()[rule], valid);
-        assert_eq!(validate_project_config(&json!({rule: valid})).unwrap()[rule], valid);
-    }
-    for invalid in [json!(-1), json!(1.0), json!(true), json!("30"), json!([])] {
-        assert_invalid_config(&json!({rule: invalid}), rule);
-    }
+struct Findings(Value);
+type Validation = [Result<Value, String>; 2];
+
+#[given(regex = r"^a metrics file with (\d+) incoming and (\d+) outgoing dependencies$")]
+fn file(world: &mut World, incoming: u32, outgoing: u32) {
+    world.put(report(vec![node("a.py", "file", (incoming, outgoing))]));
 }
 
-fn assert_invalid_config(config: &Value, field: &str) {
-    assert!(validate_config(config).unwrap_err().to_string().contains(field));
-    assert!(validate_project_config(config).unwrap_err().to_string().contains(field));
+#[when(regex = r"^metrics checks dependencies with (.+)$")]
+fn check(world: &mut World, settings: String) {
+    let report = world.get::<Value>();
+    let before = report.clone();
+    let config = serde_json::from_str(&settings).unwrap();
+    let check = build_check(report, &config).unwrap();
+    assert_eq!(report, &before);
+    world.put(Findings(check));
+}
+#[then(regex = r"^metrics dependency findings are (.+)$")]
+fn rules(world: &mut World, expected: String) {
+    let actual = world.get::<Findings>().0["findings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|finding| finding["rule"].as_str().unwrap())
+        .collect::<Vec<_>>();
+    if expected == "none" {
+        assert!(actual.is_empty(), "{actual:?}");
+    } else {
+        assert_eq!(actual.join(","), expected);
+    }
+}
+#[given(regex = r"^metrics file (.+) exceeds all dependency limits and has a parse error$")]
+fn broken(world: &mut World, path: String) {
+    let mut report = report(vec![node(&path, "file", (31, 21))]);
+    report["diagnostics"] = json!([{"path":path,"message":"Parse failed"}]);
+    world.put(report);
+}
+#[then(regex = r"^both metrics formats retain (.+) unchanged$")]
+fn retained(world: &mut World, field: String) {
+    for result in world.get::<Validation>() {
+        assert_eq!(result.as_ref().unwrap()[&field], world.get::<Value>()[&field]);
+    }
+}
+#[then(regex = r"^both metrics formats reject (.+)$")]
+fn invalid(world: &mut World, field: String) {
+    for result in world.get::<Validation>() {
+        let error = result.as_ref().unwrap_err();
+        assert!(error.contains(&field), "{error}");
+    }
 }

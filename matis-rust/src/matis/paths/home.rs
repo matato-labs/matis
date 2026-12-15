@@ -63,16 +63,28 @@ fn passwd_home(user: Option<&CStr>) -> Result<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[test]
-    fn named_user_homes_and_unknown_users() {
-        let home = passwd_home(None).unwrap();
+    use cucumber::{given, then, when};
+    #[given("CLI paths use the current account name")]
+    fn account(world: &mut crate::World) {
         let name = unsafe { CStr::from_ptr((*libc::getpwuid(libc::getuid())).pw_name) }.to_str().unwrap();
-        assert_eq!(expand_home(Path::new(&format!("~{name}"))).unwrap(), home);
-        assert_eq!(expand_home(Path::new(&format!("~{name}/sub"))).unwrap(), home.join("sub"));
-        assert_eq!(expand_home(Path::new(&format!("~{name}//sub"))).unwrap(), home.join("sub"));
-        assert_eq!(
-            expand_home(Path::new("~matis_nonexistent_user_4bcf8e7a")).unwrap_err().to_string(),
-            "Could not determine home directory."
-        );
+        world.put(name.to_owned());
+    }
+    #[when(regex = r"^CLI expands the path (.+)$")]
+    fn expand(world: &mut crate::World, path: String) {
+        let path = if path.contains("USER") { path.replace("USER", world.get::<String>()) } else { path };
+        let result = expand_home(Path::new(&path));
+        world.put(result);
+    }
+    #[then(regex = r"^CLI resolves the account home(.*)$")]
+    fn resolved(world: &mut crate::World, suffix: String) {
+        let mut home = passwd_home(None).unwrap();
+        if !suffix.is_empty() {
+            home.push(suffix.trim_start_matches('/'));
+        }
+        assert_eq!(world.take::<Result<PathBuf>>().unwrap(), home);
+    }
+    #[then("CLI reports an unknown home directory")]
+    fn unknown(world: &mut crate::World) {
+        assert_eq!(world.take::<Result<PathBuf>>().unwrap_err().to_string(), "Could not determine home directory.");
     }
 }

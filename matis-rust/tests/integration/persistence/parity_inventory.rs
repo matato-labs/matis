@@ -46,11 +46,17 @@ fn entry_files(entry: fs::DirEntry) -> Vec<PathBuf> {
     if entry.file_type().unwrap().is_dir() { files(&entry.path()) } else { vec![entry.path()] }
 }
 
-#[test]
-fn every_reference_golden_has_a_native_suite() {
+#[cucumber::when("I list the checked-in language snapshots")]
+fn inventory(world: &mut crate::World) {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/snapshots").canonicalize().unwrap();
     let actual: BTreeSet<_> =
         files(&root).iter().map(|path| path.strip_prefix(&root).unwrap().to_str().unwrap().to_owned()).collect();
+    world.put(actual);
+}
+
+#[cucumber::then("each snapshot belongs to a supported language comparison")]
+fn covered(world: &mut crate::World) {
+    let actual = world.take::<BTreeSet<String>>();
     let covered = covered_files();
     assert_eq!(actual, covered, "reference golden inventory changed; extend native tests, not the goldens");
     assert_eq!(covered.len(), 74);

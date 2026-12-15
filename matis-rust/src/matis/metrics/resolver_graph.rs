@@ -143,13 +143,28 @@ fn inheritance_targets(resolver: &CallResolver, item: &Inheritance) -> Vec<Symbo
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[test]
-    fn external_identity_is_deduplicated_without_reordering() {
+    use cucumber::{given, then, when};
+
+    #[given("the resolution graph has Python callable f followed by module z")]
+    fn external_nodes(world: &mut crate::World) {
         let mut builder = GraphBuilder::default();
         let first = builder.external("python", "callable", "f");
         builder.external("python", "module", "z");
-        assert_eq!(builder.external("python", "callable", "f"), first);
-        assert_eq!(builder.graph.external_nodes.len(), 2);
-        assert_eq!(builder.graph.external_nodes[1].name, "z");
+        world.put((builder, first));
+    }
+
+    #[when("the resolution graph encounters Python callable f again")]
+    fn repeated_node(world: &mut crate::World) {
+        let (mut builder, first) = world.take::<(GraphBuilder, String)>();
+        let repeated = builder.external("python", "callable", "f");
+        world.put((builder.graph, first, repeated));
+    }
+
+    #[then("the resolution graph reuses the callable key and keeps z second")]
+    fn stable_identity(world: &mut crate::World) {
+        let (graph, first, repeated) = world.get::<(ResolvedGraph, String, String)>();
+        assert_eq!(first, repeated);
+        assert_eq!(graph.external_nodes.len(), 2);
+        assert_eq!(graph.external_nodes[1].name, "z");
     }
 }

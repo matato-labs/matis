@@ -458,12 +458,12 @@ mod script_adapter_tests;
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[test]
-    fn match_patterns_and_method_inputs() {
-        let source = b"class C:\n def f(self, x, /, *, y): pass\n @staticmethod\n def g(x): pass\nmatch x:\n case _: pass\n case 1: pass\n";
-        let mut parser = tree_sitter::Parser::new();
-        parser.set_language(&tree_sitter_language_pack::get_language("python").unwrap()).unwrap();
-        let tree = parser.parse(source, None).unwrap();
+    use cucumber::{given, then, when};
+
+    #[then("the Python adapter excludes self and separators and counts only the non-wildcard case")]
+    fn patterns(world: &mut crate::World) {
+        let tree = world.get::<tree_sitter::Tree>();
+        let source = world.get::<(String, String)>().1.as_bytes();
         let nodes: Vec<_> = crate::syntax::walk(tree.root_node()).collect();
         let functions: Vec<_> = nodes.iter().filter(|n| n.kind() == "function_definition").collect();
         assert_eq!(parameter_count(*functions[0], source), Some(2));
@@ -471,17 +471,24 @@ mod tests {
         let cases: Vec<_> = nodes.into_iter().filter(|n| n.kind() == "case_clause").map(case_decision).collect();
         assert_eq!(cases, vec![false, true]);
     }
-    #[test]
-    fn import_word_classes_match_python_unicode_rules() {
-        assert_eq!(import_path("import é²"), "é²");
-        assert_eq!(import_path("import e\u{301}"), "e");
-        assert_eq!(import_path("x\u{301}import value"), "value");
-        assert_eq!(import_path("import\u{1c}value"), "value");
+
+    #[when("the adapter determines the Python import path")]
+    fn path(world: &mut crate::World) {
+        let input = world.get::<String>();
+        world.put(import_path(input));
     }
-    #[test]
-    fn roots_keep_package_and_source_identities() {
-        assert_eq!(module_name(Path::new("src/pkg/__init__.py"), Path::new("src")), Some("pkg".into()));
-        assert_eq!(module_name(Path::new("src/pkg/a.py"), Path::new("")), Some("src.pkg.a".into()));
-        assert_eq!(module_name(Path::new("__init__.py"), Path::new("")), None);
+
+    #[given(expr = "the Python adapter has {word} under root {word}")]
+    fn module_file(world: &mut crate::World, path: String, root: String) {
+        world.put((path, root));
+    }
+
+    #[when("the Python adapter determines the module name")]
+    fn identity(world: &mut crate::World) {
+        let (path, root) = world.get::<(String, String)>();
+        world.put(
+            module_name(Path::new(path), Path::new(if root == "project" { "" } else { root }))
+                .unwrap_or_else(|| "none".into()),
+        );
     }
 }
