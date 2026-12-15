@@ -69,13 +69,21 @@ fn project(world: &mut crate::World) -> Result<()> {
     Ok(())
 }
 
+// The observer can terminate the process as soon as the marker exists.
+#[cfg(unix)]
+fn sleeping_child(marker: &str) -> String {
+    format!(
+        "from pathlib import Path; import os, time; pid = Path('pid.tmp'); \
+         pid.write_text(str(os.getpid())); pid.rename('{marker}'); time.sleep(60)"
+    )
+}
+
 #[cfg(unix)]
 #[when(regex = r"^the mutation command starts a child and (exits|times out)$")]
 fn spawn(world: &mut crate::World, behavior: String) -> Result<()> {
     let parent = if behavior == "exits" { "pass" } else { "import time; time.sleep(60)" };
     let root = world.get::<tempfile::TempDir>().path();
-    let child =
-        "from pathlib import Path; import os, time; Path('child.pid').write_text(str(os.getpid())); time.sleep(60)";
+    let child = sleeping_child("child.pid");
     let script = format!(
         "import subprocess, sys, time; from pathlib import Path; subprocess.Popen([sys.executable, '-c', {child:?}]);\nwhile not Path('child.pid').exists(): time.sleep(0.01)\n{parent}"
     );
@@ -102,9 +110,7 @@ fn interrupted_runner(root: &Path, signal: i32) -> Result<()> {
     unsafe {
         libc::sigaction(signal, std::ptr::null(), &mut before);
     }
-    let mut config = settings(
-        "from pathlib import Path; import os, time; Path('ready').write_text(str(os.getpid())); time.sleep(60)",
-    );
+    let mut config = settings(&sleeping_child("ready"));
     config.targets["unit"].timeout_seconds = 60.into();
     let error = MutationRunner::new(root, &config)?.run(&[item()], &root.join("results")).unwrap_err();
     assert!(error.to_string().contains("interrupted"));
