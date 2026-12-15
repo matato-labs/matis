@@ -2,11 +2,26 @@
 
 Prefer Tree-sitter queries in `.scm` files under `matis-rust/src/matis/parsing/queries/` for language extraction. Add or extend these queries before changing adapter code. Use adapter code only when `.scm` queries cannot express the required behavior, such as normalization or semantic processing. Keep query patterns in `.scm` files, not in Rust adapters.
 
-# Rust CLI testing strategy
+# Rust testing strategy: behavior-driven development (BDD)
 
-Use cucumber-rs for all behavior outside language snapshots. Write user-visible rules in `matis-rust/tests/features/` and implement Given, When and Then steps in Rust. Reuse steps and parameterize examples. Keep one scenario's data in its own World. Do not wrap a test in one step.
+Use cucumber-rs for decisions, failure modes, and workflows. Use language snapshots for the complete analyzer output of a sample project. For example, a snapshot captures the Python graph. A scenario checks that failed discovery leaves the previous graph available.
 
-Use `features/lib/` for private logic and `features/external/` for public APIs, CLI processes and external tools. Keep isolated steps in `tests/unit/`, real boundary steps in `tests/integration/`, and short private steps beside their functions. Use `#[cfg(test)]` and `#[path]` for private modules. Tag isolated scenarios `@fast`. Test CLI options through the parser without starting a process.
+## Write the scenario first
+
+Before changing behavior, find the relevant `.feature` file in `matis-rust/tests/features/` or create one. Describe one rule in domain terms. Use `Given` for the initial state, `When` for the action, and `Then` for the observable result. For a regression, reproduce the failure before you fix it. Run the same scenario after the fix.
+
+Reuse existing Rust steps. Do not hide setup, action, and assertions in one step. Use a `Scenario Outline` with `Examples` when only the data changes. Tag each feature by domain so mutation targets in `matis.json` can select it. Add `@fast` only to isolated scenarios that do not start processes or open databases.
+
+## Choose the test boundary
+
+Paths below are relative to `matis-rust/tests/`.
+
+- Use `features/lib/` (`--lib`) for private logic. Keep short private steps beside their functions. Use `#[cfg(test)]` and `#[path]` for private test modules. Do not expose private code for tests.
+- Use `features/external/` (`--test bdd`) for public APIs, CLI processes, and external tools. Keep isolated steps in `unit/` and real process, database, and pipeline steps in `integration/`. Test CLI options through the parser without starting a process.
+
+Both targets use `bdd/world.rs`. Store fixtures and results in each scenario's `World`. Keep temporary directories there until the scenario ends. Do not share state between scenarios.
+
+## Language snapshots
 
 Use code samples and snapshot tests to cover language features without many separate tests. Add new language features and metrics to the samples in `matis-rust/tests/code_samples/`. Keep the checked-in snapshots in `matis-rust/tests/snapshots/`. Python samples are analyzer inputs, not a Python importer.
 
