@@ -1,22 +1,14 @@
-use crate::{domain::models::SourceFile, parsing::parser::parse_file};
+use crate::domain::models::{ParsedFile, SourceFile};
+use crate::parsing::{
+    adapters::get_adapter,
+    queries,
+    syntax::{DeclarationHeader, inheritance_names, modifier_metadata, parse},
+};
 use anyhow::Result;
-use std::path::PathBuf;
-
-fn parse(language: &str, source: &str) -> Result<crate::domain::models::ParsedFile> {
-    parse_file(SourceFile {
-        path: "sample".to_owned(),
-        absolute_path: PathBuf::from("sample"),
-        language: language.to_owned(),
-        source: source.as_bytes().to_vec(),
-    })
-}
-
-#[test]
-fn java_constructors_references_and_native_headers() -> Result<()> {
-    let file = parse(
-        "java",
-        "package coffee; class Child extends Base implements Reader { public Child() {} void run() { Runnable f = this::run; new Child(); } }",
-    )?;
+use cucumber::{given, then, when};
+#[then("the java adapter preserves the public constructor, package, supertypes and method reference")]
+fn java_constructors_references_and_native_headers(world: &mut crate::World) {
+    let file = world.get::<ParsedFile>();
     let constructor = file.symbols.iter().find(|s| s.kind == "constructor").unwrap();
     assert_eq!(constructor.name, "Child");
     assert_eq!(constructor.signature.as_deref(), Some("public Child() {}"));
@@ -24,82 +16,58 @@ fn java_constructors_references_and_native_headers() -> Result<()> {
     assert_eq!(file.inheritances.iter().map(|i| i.target_name.as_str()).collect::<Vec<_>>(), ["Base", "Reader"]);
     assert!(file.calls.iter().any(|call| call.name == "run" && call.relationship == "REFERENCES"));
     assert!(file.symbols.iter().any(|symbol| symbol.name == "coffee" && symbol.kind == "module"));
-    Ok(())
 }
 
-#[test]
-fn typescript_keeps_only_callable_interface_properties() -> Result<()> {
-    let file = parse(
-        "typescript",
-        "interface Reader { name: string; read: (n: number) => string; nested: ((n: number) => string); } const handler = (() => work());",
-    )?;
+#[then("the typescript adapter keeps callable interface properties and the handler but omits data properties")]
+fn typescript_keeps_only_callable_interface_properties(world: &mut crate::World) {
+    let file = world.get::<ParsedFile>();
     let names: Vec<_> = file.symbols.iter().map(|symbol| symbol.name.as_str()).collect();
     assert!(names.contains(&"read"));
     assert!(names.contains(&"nested"));
     assert!(names.contains(&"handler"));
     assert!(!names.contains(&"name"));
-    Ok(())
 }
 
-#[test]
-fn kotlin_companions_interfaces_imports_and_base_types() -> Result<()> {
-    let file = parse(
-        "kotlin",
-        "package coffee\nimport coffee.Base\ninterface Reader { fun read(): Int }\nclass Child : Base(), Reader { companion object {} fun read() = 1 }",
-    )?;
+#[then("the kotlin adapter records the companion, interface, method, import and base types")]
+fn kotlin_companions_interfaces_imports_and_base_types(world: &mut crate::World) {
+    let file = world.get::<ParsedFile>();
     assert!(file.symbols.iter().any(|symbol| symbol.name == "Companion"));
     assert!(file.symbols.iter().any(|symbol| symbol.name == "Reader" && symbol.kind == "interface"));
     assert!(file.symbols.iter().any(|symbol| symbol.name == "read"));
     assert!(file.imports.iter().any(|import| import.source == "import coffee.Base"));
     assert_eq!(file.inheritances.iter().map(|i| i.target_name.as_str()).collect::<Vec<_>>(), ["Base", "Reader"]);
-    Ok(())
 }
 
-#[test]
-fn go_literals_use_parallel_assignment_positions() -> Result<()> {
-    let file = parse(
-        "go",
-        "package coffee\nfunc run() { first, second := func(){ work() }, func(){ brew() }; first(); second() }",
-    )?;
+#[then("the go adapter names both functions by assignment position and preserves call order")]
+fn go_literals_use_parallel_assignment_positions(world: &mut crate::World) {
+    let file = world.get::<ParsedFile>();
     assert!(file.symbols.iter().any(|symbol| symbol.name == "first" && symbol.kind == "function"));
     assert!(file.symbols.iter().any(|symbol| symbol.name == "second" && symbol.kind == "function"));
     assert_eq!(
         file.calls.iter().map(|call| call.name.as_str()).collect::<Vec<_>>(),
         ["work", "brew", "first", "second"]
     );
-    Ok(())
 }
 
-#[test]
-fn elixir_form_heads_are_not_calls_and_macro_kind_keeps_wire_text() -> Result<()> {
-    let file = parse(
-        "elixir",
-        "defmodule Coffee do\n def brew(x) when is_binary(x), do: x |> prepare |> serve()\n defmacro wrap(x), do: x\nend",
-    )?;
+#[then("the elixir adapter excludes declaration heads and retains the serialized macro kind")]
+fn elixir_form_heads_are_not_calls_and_macro_kind_keeps_wire_text(world: &mut crate::World) {
+    let file = world.get::<ParsedFile>();
     assert_eq!(file.calls.iter().map(|call| call.name.as_str()).collect::<Vec<_>>(), ["is_binary", "prepare", "serve"]);
     assert_eq!(file.symbols.iter().find(|symbol| symbol.name == "wrap").unwrap().kind, "{\"other\":\"macro\"}");
-    Ok(())
 }
 
-#[test]
-fn rust_external_modules_and_opaque_shadowed_targets() -> Result<()> {
-    let file = parse(
-        "rust",
-        "mod child; mod inline { fn inner() {} } fn main() { println!(\"{}\", { let helper = || 1; helper() }); std::println!(\"{}\", nested!()); }",
-    )?;
+#[then("the rust adapter imports only external modules and tracks local shadowing in macro arguments")]
+fn rust_external_modules_and_opaque_shadowed_targets(world: &mut crate::World) {
+    let file = world.get::<ParsedFile>();
     assert!(file.imports.iter().any(|import| import.source == "mod child;"));
     assert!(!file.imports.iter().any(|import| import.source.starts_with("mod inline")));
     assert!(!file.calls.iter().find(|call| call.name == "helper").unwrap().bare_target);
     assert!(file.calls.iter().any(|call| call.name == "nested!"));
-    Ok(())
 }
 
-#[test]
-fn python_decorators_keep_exact_text_names_and_definition_boundaries() -> Result<()> {
-    let file = parse(
-        "python",
-        "@trace(\"café\")\n@pkg.decorator(\n    flag=True,\n)\nclass Outer(pkg.Base[T], Other, metaclass=Meta):\n    @staticmethod\n    @audit\n    def run():\n        @inner\n        def nested(): pass\n",
-    )?;
+#[then("the python adapter retains decorator text on each definition and excludes the metaclass")]
+fn python_decorators_keep_exact_text_names_and_definition_boundaries(world: &mut crate::World) {
+    let file = world.get::<ParsedFile>();
     let outer = file.symbols.iter().find(|symbol| symbol.name == "Outer").unwrap();
     assert_eq!(outer.decorators, ["@trace(\"café\")", "@pkg.decorator(\n    flag=True,\n)"]);
     let run = file.symbols.iter().find(|symbol| symbol.name == "run").unwrap();
@@ -110,112 +78,74 @@ fn python_decorators_keep_exact_text_names_and_definition_boundaries() -> Result
         file.inheritances.iter().map(|base| base.target_name.as_str()).collect::<Vec<_>>(),
         ["pkg.Base", "Other"]
     );
+}
+
+#[when("the language adapter reads the outer class modifiers")]
+fn modifiers(world: &mut crate::World) -> Result<()> {
+    let input = world.get::<SourceFile>();
+    let language = &input.language;
+    let source = &input.source;
+    let tree = parse(language, source)?;
+    let node = crate::syntax::walk(tree.root_node()).find(|node| node.kind() == "class_declaration").unwrap();
+    let direct = modifier_metadata((node, source), &["public", "private", "protected", "internal"], None);
+    let query = modifier_metadata((node, source), &[], queries::metadata(language));
+    let adapter = get_adapter(language)?.metadata(node, source);
+    world.put([direct, query, adapter]);
+    Ok(())
+}
+type Metadata = (Option<String>, Vec<String>);
+#[then(regex = r"^the language adapter reports only (\w+) and (.+)$")]
+fn metadata(world: &mut crate::World, visibility: String, annotation: String) {
+    let [direct, query, adapter] = world.get::<[Metadata; 3]>();
+    let expected = (Some(visibility.clone()), vec![annotation.clone()]);
+    assert_eq!(direct, &expected);
+    assert_eq!(adapter, &expected);
+    assert_eq!(query, &((world.get::<SourceFile>().language == "kotlin").then_some(visibility), vec![annotation]));
+}
+
+#[given(regex = r"^the (\w+) adapter is reading a (class|interface)$")]
+fn declaration(world: &mut crate::World, language: String, kind: String) {
+    world.put((language, kind));
+}
+
+#[given(regex = r"^the declaration header is ((?s:.+))$")]
+fn header(world: &mut crate::World, signature: String) {
+    let (language, kind) = world.take::<(String, String)>();
+    world.put((language, kind, signature.replace("\\n", "\n")));
+}
+
+#[when("the language adapter resolves inheritance with and without queries")]
+fn inheritance(world: &mut crate::World) -> Result<()> {
+    let (language, kind, signature) = world.get::<(String, String, String)>();
+    let adapter = get_adapter(language)?;
+    let header = || DeclarationHeader { language, kind, signature };
+    let mut legacy = adapter.inheritance_policy();
+    legacy.query = None;
+    world.put([adapter.inheritance(header()), inheritance_names(header(), legacy)]);
     Ok(())
 }
 
-#[test]
-fn modifier_metadata_does_not_include_nested_declarations() -> Result<()> {
-    use crate::parsing::{
-        adapters::get_adapter,
-        queries,
-        syntax::{modifier_metadata, parse},
-    };
-    for (language, source, visibility, annotation) in [
-        (
-            "java",
-            "@Trace(value = 1) public class Outer { @Inner private void hidden() {} }",
-            "public",
-            "@Trace(value = 1)",
-        ),
-        ("java", "@Trace(@Nested) private public class Outer {}", "public", "@Trace(@Nested)"),
-        (
-            "kotlin",
-            "@Trace(\"café\")\ninternal class Outer {\n @Inner\n private fun hidden() {}\n}\n",
-            "internal",
-            "@Trace(\"café\")",
-        ),
-        ("kotlin", "@Trace\nprivate internal class Outer {}\n", "internal", "@Trace"),
-    ] {
-        let tree = parse(language, source.as_bytes())?;
-        let node = crate::syntax::walk(tree.root_node()).find(|node| node.kind() == "class_declaration").unwrap();
-        let expected = (Some(visibility.to_owned()), vec![annotation.to_owned()]);
-        assert_eq!(
-            modifier_metadata((node, source.as_bytes()), &["public", "private", "protected", "internal"], None),
-            expected,
-        );
-        assert_eq!(
-            modifier_metadata((node, source.as_bytes()), &[], queries::metadata(language)),
-            ((language == "kotlin").then(|| visibility.to_owned()), vec![annotation.to_owned()]),
-        );
-        assert_eq!(
-            get_adapter(language)?.metadata(node, source.as_bytes()),
-            expected,
-            "{language}: {}",
-            tree.root_node().to_sexp()
-        );
+#[then(regex = r"^both adapter policies return bases (.+)$")]
+fn bases(world: &mut crate::World, expected: String) {
+    let expected = expected.split_whitespace().filter(|s| *s != "none").collect::<Vec<_>>();
+    for actual in world.get::<[Vec<String>; 2]>() {
+        assert_eq!(actual, &expected);
     }
-    Ok(())
 }
 
-#[test]
-fn inheritance_queries_preserve_header_policies_and_reparsing() -> Result<()> {
-    use crate::parsing::{
-        adapters::get_adapter,
-        syntax::{DeclarationHeader, inheritance_names},
-    };
-    for (language, kind, signature, expected) in [
-        ("python", "class", "class Child(pkg.Base[T], Other, metaclass=Meta):", vec!["pkg.Base", "Other"]),
-        ("javascript", "class", "class Child extends ns.Base", vec!["ns.Base"]),
-        ("jsx", "class", "class Child extends ns.Base {}", vec![]),
-        (
-            "typescript",
-            "class",
-            "class Child<T> extends ns.Base<T> implements Reader<T>, Writer",
-            vec!["ns.Base", "Reader", "Writer"],
-        ),
-        ("tsx", "interface", "interface Child<T> extends ns.Reader<T>, Writer", vec!["ns.Reader", "Writer"]),
-        (
-            "java",
-            "class",
-            "class Child<T> extends pkg.Base<T> implements Reader<T>, Writer",
-            vec!["pkg.Base", "Reader", "Writer"],
-        ),
-        ("java", "interface", "interface Child<T> extends Reader<T>, pkg.Writer", vec!["Reader", "pkg.Writer"]),
-        ("kotlin", "class", "class Child<T> : pkg.Base<T>(), Reader<T>", vec!["pkg.Base", "Reader"]),
-        (
-            "typescript",
-            "class",
-            "class Outer extends Root { method() { class Inner extends Hidden {} } }",
-            vec!["Root"],
-        ),
-        ("python", "class", "class Outer(Root):\n class Inner(Hidden): pass", vec!["Root"]),
-    ] {
-        let adapter = get_adapter(language)?;
-        let header = || DeclarationHeader { language, kind, signature };
-        assert_eq!(adapter.inheritance(header()), expected, "{language}: {signature}");
-        let mut legacy = adapter.inheritance_policy();
-        legacy.query = None;
-        assert_eq!(inheritance_names(header(), legacy), expected, "legacy {language}: {signature}");
-    }
-    Ok(())
-}
-
-#[test]
-fn supplemental_imports_keep_native_text_and_deduplicate_by_line() -> Result<()> {
-    use crate::parsing::{adapters::get_adapter, syntax::parse};
-    let source = b"\nmod child;\nmod child;\nmod inline {}\n";
+#[when("the Rust adapter supplements native imports on lines 2 and 9")]
+fn imports(world: &mut crate::World) -> Result<()> {
+    let source = &world.get::<SourceFile>().source;
     let tree = parse("rust", source)?;
     let native = vec![("native".to_owned(), 9), (" mod child; ".to_owned(), 2)];
-    assert_eq!(
-        get_adapter("rust")?.imports(tree.root_node(), source, native),
-        [(" mod child; ".to_owned(), 2), ("mod child;".to_owned(), 3), ("native".to_owned(), 9)]
-    );
+    world.put(get_adapter("rust")?.imports(tree.root_node(), source, native));
     Ok(())
 }
 
-#[test]
-fn unsupported_grammars_are_rejected() {
-    for language in ["lua", "json", "csv", "c", "cpp", "csharp", "php", "ruby"] {
-        assert!(parse(language, "").is_err(), "{language}");
-    }
+#[then("the Rust adapter preserves native whitespace and deduplicates only on the same line")]
+fn deduplicated(world: &mut crate::World) {
+    assert_eq!(
+        world.get::<Vec<(String, usize)>>().as_slice(),
+        [(" mod child; ".to_owned(), 2), ("mod child;".to_owned(), 3), ("native".to_owned(), 9)]
+    );
 }

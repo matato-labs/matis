@@ -1,4 +1,4 @@
-use super::{NavigationReader, ProjectSelector, artifact, connection, database, navigation_reader, run};
+use super::{NavigationReader, ProjectSelector, Stored, connection, navigation_reader, run};
 use crate::domain::repositories::{GraphDto, RepositoryError};
 use sea_orm::{ConnectionTrait, DbBackend, Statement};
 use serde_json::{Value, json};
@@ -84,21 +84,68 @@ fn assert_symbol(detail: &Value, expected: &Value) {
     }
 }
 
-#[test]
-fn repeated_writes_preserve_values_order_and_nulls() {
-    let (_temp, db, mut store) = database();
-    let payload = detailed_artifact();
-    let saved = store.save_new("Many", "/many", &payload).unwrap();
+use crate::World;
+use cucumber::{given, then, when};
+
+#[given("a storage artifact with 200 files and 200 detailed symbols")]
+fn detailed(world: &mut World) {
+    world.put(detailed_artifact());
+}
+
+#[given(expr = "a storage artifact with {int} symbols")]
+fn symbols(world: &mut World, count: usize) {
+    world.put(repeated_artifact(count));
+}
+
+#[given("the storage artifact lists the file last")]
+fn children_first(world: &mut World) {
+    let payload = world.get_mut::<Value>();
+    payload["nodes"].as_array_mut().unwrap().rotate_left(1);
+}
+
+#[given("a storage artifact with Rust and Python mutation candidates")]
+fn candidates(world: &mut World) {
+    let mut payload = repeated_artifact(0);
+    payload["nodes"].as_array_mut().unwrap().push(json!({
+        "stableKey": "other-file", "type": "file", "kind": "file", "level": "file",
+        "name": "other.rs", "path": "other.rs", "properties": {}
+    }));
+    payload["mutationCandidates"] = json!([
+        {"id": "candidate:z", "path": "other.rs", "language": "rust", "sourceHash": "rust-hash",
+         "kind": "unary", "operator": "!", "extra": [1, true]},
+        {"id": "candidate:a", "path": "sample.py", "language": "python", "sourceHash": "python-hash",
+         "kind": "binary", "operator": null, "extra": [0, false]}
+    ]);
+
+    world.put(payload);
+}
+
+#[when("graph storage saves the artifact")]
+fn store_artifact(world: &mut World) {
+    let payload = world.take::<Value>();
+    world.put(Stored::new(|_| payload));
+}
+
+#[when("graph storage saves the same artifact again")]
+fn replace(world: &mut World) {
+    let Stored { store, saved, payload, .. } = world.get_mut::<Stored>();
+    let replacement = store.save(&saved.repository_id, payload).unwrap();
+    world.put(replacement);
+}
+
+#[then("graph storage retains ordered details including nulls")]
+fn details(world: &mut World) {
+    let Stored { store, db, payload, saved, .. } = world.get_mut::<Stored>();
     assert_eq!(saved.stats.nodes, 400);
     assert_eq!(saved.stats.files, 200);
     assert_eq!(saved.stats.symbols, 200);
     assert_eq!(saved.stats.edges, 200);
-    assert_table_counts(&db);
+    assert_table_counts(db);
     let facts = store.get_report_facts(&saved.repository_id).unwrap().unwrap();
     assert_eq!(facts["mutationCandidates"], payload["mutationCandidates"]);
     assert_eq!(facts["diagnostics"], payload["diagnostics"]);
     assert_eq!(facts["edges"], payload["edges"]);
-    let mut reader = navigation_reader(ProjectSelector::Name("Many"), None, Some(&db)).unwrap();
+    let mut reader = navigation_reader(ProjectSelector::Name("Coffee"), None, Some(db)).unwrap();
     assert_eq!(reader.node("file").unwrap()["file"], json!({"bytes": 123, "sha256": "abc"}));
     for i in 0..200 {
         let expected = &payload["nodes"][i + 1];
@@ -112,10 +159,15 @@ fn repeated_writes_preserve_values_order_and_nulls() {
             json!({"bytes": i, "sha256": format!("hash:{i}")})
         );
     }
-    let replacement = store.save(&saved.repository_id, &payload).unwrap();
-    assert_table_counts(&db);
+}
+
+#[then("graph storage changes only the revision without duplicating rows")]
+fn only_revision(world: &mut World) {
+    let replacement = world.take::<GraphDto>();
+    let Stored { store, db, saved, facts, .. } = world.get_mut::<Stored>();
+    assert_table_counts(db);
     assert_ne!(replacement.graph_revision, saved.graph_revision);
-    let mut expected = facts;
+    let mut expected = facts.clone();
     expected["graphRevision"] = json!(replacement.graph_revision);
     assert_eq!(store.get_report_facts(&saved.repository_id).unwrap().unwrap(), expected);
 }
@@ -139,16 +191,14 @@ fn assert_table_counts(db: &std::path::Path) {
     }
 }
 
-#[test]
-fn batched_detail_reads_keep_report_and_navigation_order_above_sqlite_bind_limit() {
-    let (_temp, db, mut store) = database();
-    let payload = repeated_artifact(1001);
-    let saved = store.save_new("Batched", "/batched", &payload).unwrap();
+#[then("graph storage returns all 1001 symbols and the first 31 diagnostics in order")]
+fn batched(world: &mut World) {
+    let Stored { store, db, saved, payload, .. } = world.get_mut::<Stored>();
     let facts = store.get_report_facts(&saved.repository_id).unwrap().unwrap();
     assert_eq!(facts["nodes"].as_array().unwrap().len(), 1002);
     assert_eq!(facts["nodes"][1001]["stableKey"], "symbol:1000");
     assert_eq!(facts["nodes"][1001]["parameterCount"], 0);
-    let mut reader = navigation_reader(ProjectSelector::Name("Batched"), None, Some(&db)).unwrap();
+    let mut reader = navigation_reader(ProjectSelector::Name("Coffee"), None, Some(db)).unwrap();
     let children = reader.children("file", 1001, 0).unwrap();
     assert_eq!(children.len(), 1001);
     assert_eq!(children[1000]["stableKey"], "symbol:1000");
@@ -159,18 +209,14 @@ fn batched_detail_reads_keep_report_and_navigation_order_above_sqlite_bind_limit
     assert_eq!(reader.diagnostics(&paths, 31).unwrap(), payload["diagnostics"].as_array().unwrap()[..31]);
 }
 
-#[test]
-fn child_before_parent_across_batches_preserves_node_ordinals() {
-    let (_temp, db, mut store) = database();
-    let mut payload = repeated_artifact(200);
-    payload["nodes"].as_array_mut().unwrap().rotate_left(1);
-    let saved = store.save_new("Deferred", "/deferred", &payload).unwrap();
-    store.save(&saved.repository_id, &payload).unwrap();
+#[then("graph storage retains the parent link and the original node order")]
+fn ordinals(world: &mut World) {
+    let Stored { store, db, saved, payload, .. } = world.get_mut::<Stored>();
     let facts = store.get_report_facts(&saved.repository_id).unwrap().unwrap();
     let keys =
         |value: &Value| value["nodes"].as_array().unwrap().iter().map(|n| n["stableKey"].clone()).collect::<Vec<_>>();
-    assert_eq!(keys(&facts), keys(&payload));
-    let rows = run(connection(&db).query_all(Statement::from_string(
+    assert_eq!(keys(&facts), keys(payload));
+    let rows = run(connection(db).query_all(Statement::from_string(
         DbBackend::Sqlite,
         "SELECT node_key, parent_key, ordinal FROM graph_nodes ORDER BY ordinal",
     )))
@@ -181,22 +227,10 @@ fn child_before_parent_across_batches_preserves_node_ordinals() {
     assert_eq!(rows[200].try_get::<i64>("", "ordinal").unwrap(), 200);
 }
 
-#[test]
-fn mutation_candidate_columns_preserve_values_and_file_mapping() {
-    let (_temp, db, mut store) = database();
-    let mut payload = repeated_artifact(0);
-    payload["nodes"].as_array_mut().unwrap().push(json!({
-        "stableKey": "other-file", "type": "file", "kind": "file", "level": "file",
-        "name": "other.rs", "path": "other.rs", "properties": {}
-    }));
-    payload["mutationCandidates"] = json!([
-        {"id": "candidate:z", "path": "other.rs", "language": "rust", "sourceHash": "rust-hash",
-         "kind": "unary", "operator": "!", "extra": [1, true]},
-        {"id": "candidate:a", "path": "sample.py", "language": "python", "sourceHash": "python-hash",
-         "kind": "binary", "operator": null, "extra": [0, false]}
-    ]);
-    let saved = store.save_new("Candidates", "/candidates", &payload).unwrap();
-    let rows = run(connection(&db).query_all(Statement::from_string(
+#[then("graph storage keeps candidate columns and payloads linked to their files")]
+fn candidate_rows(world: &mut World) {
+    let Stored { db, saved, payload, .. } = world.get::<Stored>();
+    let rows = run(connection(db).query_all(Statement::from_string(
         DbBackend::Sqlite,
         "SELECT repository_id, candidate_id, file_key, ordinal, path, language, source_hash, \
          kind, operator, payload FROM graph_mutation_candidates ORDER BY ordinal",
@@ -227,55 +261,43 @@ fn assert_candidate_strings(row: &sea_orm::QueryResult, expected: &Value) {
     }
 }
 
-#[test]
-fn late_write_errors_roll_back_replacement_and_registration() {
-    let (temp, db, mut store) = database();
-    let original = artifact(temp.path());
-    let saved = store.save_new("Original", "/original", &original).unwrap();
-    let facts = store.get_report_facts(&saved.repository_id).unwrap().unwrap();
-    run(connection(&db).execute_unprepared(
+#[given("graph storage can reject or ignore diagnostics")]
+fn triggers(world: &mut World) {
+    let db = &world.get::<Stored>().db;
+    run(connection(db).execute_unprepared(
         "CREATE TRIGGER reject_diagnostic BEFORE INSERT ON graph_diagnostics \
          WHEN NEW.message = 'rejected' BEGIN SELECT RAISE(ABORT, 'diagnostic rejected'); END; \
          CREATE TRIGGER ignore_diagnostic BEFORE INSERT ON graph_diagnostics \
          WHEN NEW.message = 'ignored' BEGIN SELECT RAISE(IGNORE); END;",
     ))
     .unwrap();
-    let mut duplicate = repeated_artifact(200);
-    duplicate["mutationCandidates"][199]["id"] = json!("candidate:0");
-    let mut duplicate_node = repeated_artifact(200);
-    duplicate_node["nodes"][200]["stableKey"] = json!("symbol:0");
-    let mut missing = repeated_artifact(200);
-    missing["edges"][199]["targetStableKey"] = json!("missing");
-    let mut missing_parent = repeated_artifact(200);
-    missing_parent["nodes"][200]["parentStableKey"] = json!("missing");
-    let mut aborted = repeated_artifact(200);
-    aborted["diagnostics"][199]["message"] = json!("rejected");
-    let mut ignored = repeated_artifact(200);
-    ignored["diagnostics"][199]["message"] = json!("ignored");
-    let mut invalid_decorator = repeated_artifact(200);
-    invalid_decorator["nodes"][200]["properties"]["decorators"][1] = json!(42);
-    let mut invalid_diagnostic = repeated_artifact(200);
-    invalid_diagnostic["diagnostics"][199]["message"] = Value::Null;
-    let mut wholly_ignored = repeated_artifact(200);
-    for diagnostic in &mut wholly_ignored["diagnostics"].as_array_mut().unwrap()[180..] {
-        diagnostic["message"] = json!("ignored");
+}
+
+#[given(expr = "the storage artifact sets {word} to {word}")]
+fn change_field(world: &mut World, field: String, value: String) {
+    let payload = world.get_mut::<Value>();
+    let value = serde_json::from_str::<Value>(&value).unwrap_or(Value::String(value));
+    if field == "/diagnostics/180../message" {
+        for diagnostic in &mut payload["diagnostics"].as_array_mut().unwrap()[180..] {
+            diagnostic["message"] = value.clone();
+        }
+    } else {
+        *payload.pointer_mut(&field).unwrap() = value;
     }
-    for (payload, message) in [
-        (duplicate, "UNIQUE constraint failed"),
-        (duplicate_node, "UNIQUE constraint failed"),
-        (ignored, "None of the records are inserted"),
-        (wholly_ignored, "None of the records are inserted"),
-        (aborted, "diagnostic rejected"),
-        (missing, "FOREIGN KEY constraint failed"),
-        (missing_parent, "FOREIGN KEY constraint failed"),
-        (invalid_decorator, "Graph decorators must contain strings"),
-        (invalid_diagnostic, "Missing or invalid graph field: message"),
-    ] {
-        assert_write_error(store.save(&saved.repository_id, &payload), message);
-        assert_write_error(store.save_new("Rejected", "/rejected", &payload), message);
-        assert_eq!(store.get_architecture(&saved.repository_id).unwrap().unwrap().graph_revision, saved.graph_revision);
-        assert_eq!(store.get_report_facts(&saved.repository_id).unwrap().unwrap(), facts);
-        assert_eq!(store.list().unwrap().len(), 1);
+}
+
+#[when("graph storage attempts both replacement and registration")]
+fn attempt(world: &mut World) {
+    let payload = world.take::<Value>();
+    let Stored { store, saved, .. } = world.get_mut::<Stored>();
+    let results = [store.save(&saved.repository_id, &payload), store.save_new("Rejected", "/rejected", &payload)];
+    world.put(results);
+}
+
+#[then(expr = "both graph writes report status 500 with {string}")]
+fn failures(world: &mut World, message: String) {
+    for result in world.take::<[anyhow::Result<GraphDto>; 2]>() {
+        assert_write_error(result, &message);
     }
 }
 
@@ -285,16 +307,23 @@ fn assert_write_error(result: anyhow::Result<GraphDto>, message: &str) {
     assert_eq!(error.downcast_ref::<RepositoryError>().unwrap().status, 500);
 }
 
-#[test]
-#[ignore = "manual persistence timing; run with --ignored --nocapture --test-threads=1"]
-fn indexing_write_timing() {
-    let (_temp, _, mut store) = database();
-    let payload = repeated_artifact(2000);
-    let saved = store.save_new("Timing", "/timing", &payload).unwrap();
-    for _ in 0..7 {
+#[when(expr = "graph storage times {int} replacements")]
+fn timing(world: &mut World, count: usize) {
+    let Stored { store, saved, payload, .. } = world.get_mut::<Stored>();
+    let mut results = Vec::new();
+    for _ in 0..count {
         let start = std::time::Instant::now();
-        let result = store.save(&saved.repository_id, &payload).unwrap();
+        let result = store.save(&saved.repository_id, payload).unwrap();
         eprintln!("save 2001 nodes / 16002 graph rows: {:?}", start.elapsed());
+
+        results.push(result);
+    }
+    world.put(results);
+}
+
+#[then("each timed graph write stores 2001 nodes and 2000 edges")]
+fn timed_rows(world: &mut World) {
+    for result in world.get::<Vec<GraphDto>>() {
         assert_eq!(result.stats.nodes, 2001);
         assert_eq!(result.stats.edges, 2000);
     }

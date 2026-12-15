@@ -170,23 +170,3 @@ macro_rules! language_tests {
 }
 
 language_tests!(java, kotlin, go, rust, javascript, typescript, elixir, python, tsx);
-
-#[test]
-fn fixtures_are_local_directories() {
-    let tests = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests");
-    for name in ["code_samples", "snapshots"] {
-        assert!(fs::symlink_metadata(tests.join(name)).unwrap().file_type().is_dir());
-    }
-}
-
-#[test]
-fn comparison_preserves_graph_order_and_fields() {
-    let same = json!({"nodes": [{"stableKey":"z"}, {"stableKey":"a"}], "confidence":"INFERRED"});
-    assert_json(&same, &same, "");
-    for changed in [
-        json!({"nodes":[{"stableKey":"a"},{"stableKey":"z"}],"confidence":"INFERRED"}),
-        json!({"nodes":[{"stableKey":"z"},{"stableKey":"a"}]}),
-    ] {
-        assert!(std::panic::catch_unwind(|| assert_json(&changed, &same, "")).is_err());
-    }
-}

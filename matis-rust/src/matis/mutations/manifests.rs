@@ -282,14 +282,26 @@ pub fn generate_manifests(
 #[cfg(all(test, unix))]
 mod path_tests {
     use super::*;
-    #[test]
-    fn resolves_missing_targets_and_parent_components() -> Result<()> {
+    use cucumber::{given, then, when};
+
+    #[given(regex = r"^a mutation root link (\S+) pointing to (\S+)$")]
+    fn link(world: &mut crate::World, name: String, target: String) -> Result<()> {
         let dir = tempfile::tempdir()?;
-        std::os::unix::fs::symlink("absent/child", dir.path().join("link"))?;
-        assert_eq!(resolved_root(&dir.path().join("link/.."))?, dir.path().join("absent"));
-        std::os::unix::fs::symlink("loop", dir.path().join("loop"))?;
-        assert_eq!(resolved_root(&dir.path().join("loop"))?, dir.path().join("loop"));
+        std::os::unix::fs::symlink(target, dir.path().join(name))?;
+        world.put(dir);
         Ok(())
+    }
+
+    #[when(regex = r"^the mutation root (\S+) is resolved$")]
+    fn resolve(world: &mut crate::World, path: String) -> Result<()> {
+        let root = world.get::<tempfile::TempDir>().path();
+        world.put(resolved_root(&root.join(path))?);
+        Ok(())
+    }
+
+    #[then(regex = r"^the resolved mutation root ends at (\S+)$")]
+    fn destination(world: &mut crate::World, path: String) {
+        assert_eq!(*world.get::<std::path::PathBuf>(), world.get::<tempfile::TempDir>().path().join(path));
     }
 }
 

@@ -1,7 +1,7 @@
-use super::{root, rust_tree, source_files};
+use super::{Sources, rust_tree};
+use cucumber::{then, when};
 use std::{
     collections::{BTreeMap, BTreeSet},
-    fs,
     path::Path,
 };
 use tree_sitter::Node;
@@ -139,15 +139,14 @@ fn assert_source_ownership(file: &Path, source: &str) {
         }
     }
 }
-#[test]
-fn only_one_repository_can_reference_each_table() {
-    let native = root();
-    for file in source_files(&native) {
-        let relative = file.strip_prefix(&native).unwrap();
+#[then("the architecture ensures each table has one repository and repositories do not bypass their boundaries")]
+fn only_one_repository_can_reference_each_table(world: &mut crate::World) {
+    for (file, source) in &world.get::<Sources>().0 {
+        let relative = file.as_path();
         if relative.starts_with("persistence/migrations") || relative == Path::new("persistence/models.rs") {
             continue;
         }
-        assert_source_ownership(relative, &production(&fs::read_to_string(&file).unwrap()));
+        assert_source_ownership(relative, &production(source));
     }
 }
 fn assert_port_owner(file: &Path, names: &BTreeSet<String>, &(_, repository, port, service): &Owner) {
@@ -177,15 +176,14 @@ fn assert_storage_types(file: &Path, names: &BTreeSet<String>) {
         assert!(!names.contains(name), "{} leaks storage type {name}", file.display());
     }
 }
-#[test]
-fn table_ports_belong_only_to_the_owner_service() {
-    let native = root();
-    for file in source_files(&native) {
-        let relative = file.strip_prefix(&native).unwrap();
+#[then("the architecture ensures only the owning service uses each table port and storage types stay in persistence")]
+fn table_ports_belong_only_to_the_owner_service(world: &mut crate::World) {
+    for (file, source) in &world.get::<Sources>().0 {
+        let relative = file.as_path();
         if relative == Path::new("domain/storage.rs") {
             continue;
         }
-        let names = identifiers(&production(&fs::read_to_string(&file).unwrap()));
+        let names = identifiers(&production(source));
         OWNERS.iter().for_each(|owner| assert_port_owner(relative, &names, owner));
         if !relative.starts_with("persistence") {
             assert_storage_types(relative, &names);
@@ -218,16 +216,19 @@ fn declared_names(source: &str) -> BTreeSet<String> {
         .map(|n| n.child_by_field_name("name").unwrap().utf8_text(source.as_bytes()).unwrap().to_owned())
         .collect()
 }
-#[test]
-fn service_dependencies_are_acyclic() {
+#[when("the architecture review maps dependencies between service declarations")]
+fn service_dependencies(world: &mut crate::World) {
     let mut declarations = BTreeMap::new();
     let mut references = BTreeMap::new();
-    for file in source_files(&root().join("services")) {
-        let source = production(&fs::read_to_string(&file).unwrap());
+    for (file, source) in &world.get::<Sources>().0 {
+        if !file.starts_with("services") {
+            continue;
+        }
+        let source = production(source);
         declarations.extend(declared_names(&source).into_iter().map(|name| (name, file.clone())));
-        references.insert(file, identifiers(&source));
+        references.insert(file.clone(), identifiers(&source));
     }
-    let edges: BTreeMap<_, _> = declarations
+    let edges: BTreeMap<String, BTreeSet<String>> = declarations
         .iter()
         .map(|(name, file)| {
             let targets = declarations
@@ -238,40 +239,40 @@ fn service_dependencies_are_acyclic() {
             (name.clone(), targets)
         })
         .collect();
+    world.put(edges);
+}
+
+#[then("the architecture has no cyclic service dependencies")]
+fn acyclic(world: &mut crate::World) {
+    let edges = world.get::<BTreeMap<String, BTreeSet<String>>>();
     let mut visits = Visits::default();
-    edges.keys().for_each(|name| visit(name, &edges, &mut visits));
+    edges.keys().for_each(|name| visit(name, edges, &mut visits));
 }
-#[test]
-fn repositories_cannot_depend_on_services_or_bootstrap() {
-    for source in [
-        "use crate::{services::{nodes::NodeService}, domain};",
-        "pub use crate::services::nodes as capability;",
-        "fn bypass() { crate::bootstrap::repository_service(None); }",
-    ] {
-        assert!(
-            std::panic::catch_unwind(|| assert_source_ownership(Path::new("persistence/nodes.rs"), source)).is_err(),
-            "{source}"
-        );
-    }
+#[when("the architecture review applies the node repository ownership rules")]
+fn node_ownership(world: &mut crate::World) {
+    let source = world.get::<String>();
+    let rejected =
+        std::panic::catch_unwind(|| assert_source_ownership(Path::new("persistence/nodes.rs"), source)).is_err();
+    world.put(rejected);
 }
-#[test]
-fn repository_reference_checks_each_grouped_path_without_aliases() {
-    for source in [
-        "use crate::{persistence::{files as sibling}, domain};",
-        "use crate::{domain::repositories, persistence::{files as sibling}};",
-        "use crate::{services::nodes, persistence::{files as sibling}};",
-        "use super::{files as sibling, database};",
-        "use crate::persistence as sibling;",
-        "use super::*;",
-        "type Store = crate::persistence::files::Store;",
-    ] {
-        assert!(module_reference(source, "files"), "{source}");
-    }
-    for source in [
-        "use crate::domain::{repositories, storage::FilePort};",
-        "use crate::services::{repositories::RepositoryService, nodes::NodeService};",
-        "use super::{database::run, models::graph_nodes};",
-    ] {
-        assert!(!module_reference(source, "repositories"), "{source}");
-    }
+
+#[then("the architecture rejects the application dependency")]
+fn rejects(world: &mut crate::World) {
+    assert!(*world.get::<bool>());
+}
+
+#[when(expr = "the architecture review resolves imports of the {word} repository")]
+fn resolve(world: &mut crate::World, module: String) {
+    let found = module_reference(world.get::<String>(), &module);
+    world.put(found);
+}
+
+#[then("the architecture review finds a repository reference")]
+fn found(world: &mut crate::World) {
+    assert!(*world.get::<bool>());
+}
+
+#[then("the architecture review finds no repository reference")]
+fn absent(world: &mut crate::World) {
+    assert!(!*world.get::<bool>());
 }

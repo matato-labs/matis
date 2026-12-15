@@ -51,11 +51,18 @@ fn request<'a>(file: &'a ParsedFile, path: &str, source: &str) -> ImportRequest<
     let position = syntax.nodes().into_iter().find(|n| syntax.text(*n) == source).map(|n| n.start_byte());
     ImportRequest { file, path: path.into(), source: source.into(), position }
 }
+use cucumber::{given, then, when};
 
-#[test]
-fn python_indexes_package_and_src_roots_without_guessing_absolute_children() {
+#[when("the script adapter indexes imports")]
+fn index_imports(world: &mut crate::World) {
+    let files = world.take::<Vec<ParsedFile>>();
+    world.put(imports(files));
+}
+
+#[given("the script adapter has Python packages, a source root and a plain module with a child")]
+fn roots_files(world: &mut crate::World) {
     let main = file("main.py", "python", "");
-    let index = imports(vec![
+    world.put(vec![
         main.clone(),
         file("lib/pkg/__init__.py", "python", ""),
         file("lib/pkg/tools.py", "python", "def run(): pass"),
@@ -63,35 +70,29 @@ fn python_indexes_package_and_src_roots_without_guessing_absolute_children() {
         file("plain.py", "python", ""),
         file("plain/child.py", "python", ""),
     ]);
+    world.put(main);
+}
+
+#[then("the script adapter resolves package and source roots but not the plain child")]
+fn roots(world: &mut crate::World) {
+    let main = world.take::<ParsedFile>();
+    let index = world.take::<ImportBindings>();
     assert_eq!(index.files(&main, "pkg.tools", None)[0].source.path, "lib/pkg/tools.py");
     assert_eq!(index.files(&main, "standalone", None)[0].source.path, "src/standalone.py");
     assert!(index.files(&main, "plain.child", None).is_empty());
-    let duplicate =
-        imports(vec![main.clone(), file("a/pkg/__init__.py", "python", ""), file("b/pkg/__init__.py", "python", "")]);
-    assert!(duplicate.files(&main, "pkg", None).is_empty());
 }
-#[test]
-fn python_relative_imports_prefer_declared_and_assigned_attributes_over_children() {
-    let main = file("pkg/main.py", "python", "from . import tools");
-    let tools = file("pkg/tools.py", "python", "def run(): pass");
-    for source in ["def tools(): pass", "tools = object()", "import elsewhere as tools"] {
-        let ctx = imports(vec![main.clone(), tools.clone(), file("pkg/__init__.py", "python", source)]);
-        let entries = python::import_item(&ctx, &request(&main, ".", "from . import tools"));
-        assert_eq!(entries.len(), 1);
-        assert!(!entries[0].2);
-        assert_eq!(entries[0].1.len(), usize::from(source.starts_with("def")));
-    }
-    let ctx = imports(vec![main.clone(), tools, file("pkg/__init__.py", "python", "tools: object")]);
-    let req = request(&main, ".", "from . import tools");
-    let entries = python::import_item(&ctx, &req);
-    assert!(entries[0].2);
-    assert_eq!(names(&entries[0].1), ["run"]);
-    assert_eq!(python::import_targets(&ctx, &req), vec![(".tools".into(), Some("file:pkg/tools.py".into()))]);
-}
-#[test]
-fn python_import_targets_expand_multiple_modules_and_keep_unresolved_keys() {
+
+#[given("the script adapter has an aliased Python import followed by a missing module")]
+fn multiple_files(world: &mut crate::World) {
     let main = file("main.py", "python", "import first as local, absent");
-    let ctx = imports(vec![main.clone(), file("first.py", "python", "def run(): pass")]);
+    world.put(vec![main.clone(), file("first.py", "python", "def run(): pass")]);
+    world.put(main);
+}
+
+#[then("the script adapter keeps the alias and the unresolved target in order")]
+fn multiple(world: &mut crate::World) {
+    let main = world.take::<ParsedFile>();
+    let ctx = world.take::<ImportBindings>();
     let req = request(&main, "first", "import first as local, absent");
     assert_eq!(
         python::import_targets(&ctx, &req),
@@ -102,55 +103,9 @@ fn python_import_targets_expand_multiple_modules_and_keep_unresolved_keys() {
     assert_eq!(names(&entries[0].1), ["run"]);
     assert_eq!(entries[1].0, "absent");
 }
-#[test]
-fn python_overloads_require_proven_stable_imports_and_last_runtime_body() {
-    let valid = file(
-        "a.py",
-        "python",
-        "from typing import overload as ov\n@ov\ndef run(x: int): ...\n@ov\ndef run(x: str): ...\ndef run(x): return x\n",
-    );
-    assert_eq!(selected(&valid, "run").len(), 1);
-    assert_eq!(
-        selected(&valid, "run")[0].start_byte,
-        String::from_utf8_lossy(&valid.source.source).rfind("def run").unwrap()
-    );
-    for source in [
-        "from typing import overload\n@overload\ndef run(x): ...",
-        "def run(x): pass\ndef run(x): pass",
-        "from typing import overload\noverload = replacement\n@overload\ndef run(x): ...\ndef run(x): pass",
-        "import typing\ntyping.overload = replacement\n@typing.overload\ndef run(x): ...\ndef run(x): pass",
-        "from elsewhere import overload\n@overload\ndef run(x): ...\ndef run(x): pass",
-    ] {
-        assert!(selected(&file("a.py", "python", source), "run").is_empty(), "{source}");
-    }
-}
-#[test]
-fn python_self_calls_require_instance_owner_and_unwritten_first_self() {
-    for (header, body, allowed) in [
-        ("", "", true),
-        ("@staticmethod\n ", "", false),
-        ("@classmethod\n ", "", false),
-        ("", "self = other\n  ", false),
-    ] {
-        let source = format!("class C:\n def run(self): pass\n {header}def caller(self):\n  {body}self.run()\n");
-        let file = file("a.py", "python", &source);
-        let syntax = syntax(std::slice::from_ref(&file));
-        let identity = CallableIdentity::new(&ParsedRepository { files: vec![file.clone()] }, &syntax);
-        let mut site = call(&file, "run");
-        site.start_byte = source.rfind("self.run()").unwrap();
-        site.end_byte = site.start_byte + "self.run()".len();
-        site.qualifier = Some("self".into());
-        assert_eq!(
-            !identity
-                .select(&file, &site, file.symbols.iter().filter(|s| s.name == "run").cloned().collect())
-                .is_empty(),
-            allowed,
-            "{source}"
-        );
-    }
-}
-#[test]
-fn script_exports_keep_runtime_aliases_default_and_namespace_member_names() {
+
+#[given("the script adapter has default, duplicate, type-only and forwarded TypeScript exports")]
+fn exports_files(world: &mut crate::World) {
     let target = file(
         "tools.ts",
         "typescript",
@@ -161,7 +116,14 @@ fn script_exports_keep_runtime_aliases_default_and_namespace_member_names() {
         "typescript",
         "import Default, {execute as local, type hidden} from './tools';\nimport * as tools from './tools';",
     );
-    let ctx = imports(vec![main.clone(), target.clone()]);
+    world.put(vec![main.clone(), target.clone()]);
+    world.put((main, target));
+}
+
+#[then("the script adapter exposes only runtime aliases and default names to consumers")]
+fn exports(world: &mut crate::World) {
+    let (main, target) = world.take::<(ParsedFile, ParsedFile)>();
+    let ctx = world.take::<ImportBindings>();
     let exports = javascript::export_bindings(&target, &ctx.syntax["tools.ts"]);
     assert_eq!(exports.keys().map(String::as_str).collect::<Vec<_>>(), ["default", "execute"]);
     assert_eq!(names(&exports["execute"]), ["run"]);
@@ -172,118 +134,200 @@ fn script_exports_keep_runtime_aliases_default_and_namespace_member_names() {
     assert_eq!(names(&namespace.member("execute")), ["run"]);
     assert!(namespace.member("run").is_empty());
 }
-#[test]
-fn script_relative_imports_resolve_source_and_emitted_extensions() {
-    for ((specifier, path, language), importer) in [
-        ("./tools.js", "tools.ts", "typescript"),
-        ("./tools.js", "tools.tsx", "tsx"),
-        ("./tools.jsx", "tools.tsx", "tsx"),
-        ("./tools.ts", "tools.ts", "typescript"),
-        ("./tools.tsx", "tools.tsx", "tsx"),
-        ("./tools.js", "tools.js", "javascript"),
-        ("./tools", "tools.ts", "typescript"),
-        ("./tools/index.js", "tools/index.ts", "typescript"),
-    ]
-    .into_iter()
-    .flat_map(|case| ["javascript", "typescript", "tsx"].map(|importer| (case, importer)))
-    {
-        let main = file("main.ts", importer, &format!("import {{run}} from '{specifier}';"));
-        let ctx = imports(vec![main.clone(), file(path, language, "export function run() {}")]);
-        assert_eq!(ctx.files(&main, specifier, None)[0].source.path, path, "{importer}: {specifier}");
-        assert_eq!(names(&ctx.get(&main, "run", 0).unwrap().targets), ["run"]);
-    }
-}
-#[test]
-fn script_extension_substitution_preserves_exact_paths_and_rejects_guesses() {
-    let main = file("main.ts", "typescript", "");
-    let ts = file("tools.ts", "typescript", "");
-    let tsx = file("tools.tsx", "tsx", "");
-    let js = file("tools.js", "javascript", "");
-    assert_eq!(javascript::paths(&main, "./tools.js", &[ts.clone(), js.clone()])[0].source.path, "tools.js");
-    assert!(
-        javascript::paths(&main, "./tools.js", &[js, file("tools.js.ts", "typescript", ""), ts.clone()]).is_empty()
-    );
-    assert!(javascript::paths(&main, "./tools.js", &[ts.clone(), tsx.clone()]).is_empty());
-    assert!(javascript::paths(&main, "./tools", &[ts.clone(), tsx]).is_empty());
-    for specifier in ["./tools.jsx", "./tools.json", "./missing.js", "tools.js", "package/tools.js"] {
-        assert!(javascript::paths(&main, specifier, std::slice::from_ref(&ts)).is_empty(), "{specifier}");
-    }
-    assert!(javascript::paths(&main, "./tools.js", &[file("tools.py", "python", "")]).is_empty());
-}
-#[test]
-fn script_namespace_targets_keep_export_insertion_order() {
+
+#[given("the script adapter has a JavaScript namespace with an alias after two exports")]
+fn order_files(world: &mut crate::World) {
     let target = file(
         "tools.js",
         "javascript",
         "export function zebra() {}\nexport function alpha() {}\nexport {zebra as again};",
     );
     let main = file("main.js", "javascript", "import * as tools from './tools';");
-    let ctx = imports(vec![main.clone(), target]);
+    world.put(vec![main.clone(), target]);
+    world.put(main);
+}
+
+#[then("the script adapter preserves export order and repeats the aliased symbol")]
+fn order(world: &mut crate::World) {
+    let main = world.take::<ParsedFile>();
+    let ctx = world.take::<ImportBindings>();
     let entries = javascript::import_item(&ctx, &request(&main, "./tools", "import * as tools from './tools';"));
     assert_eq!(names(&entries[0].1), ["zebra", "alpha", "zebra"]);
 }
-#[test]
-fn script_selection_uses_runtime_method_bodies_and_equal_static_status() {
-    let js = file("a.js", "javascript", "class C { run() { return 1; } run() { return 2; } }");
-    let selected_js = selected(&js, "run");
-    assert_eq!(selected_js.len(), 1);
-    assert_eq!(selected_js[0].start_byte, String::from_utf8_lossy(&js.source.source).rfind("run()").unwrap());
-    let ts = file(
-        "a.ts",
-        "typescript",
-        "function run(x: string): void;\nfunction run(x: number): void;\nfunction run(x: unknown) {}\n",
+
+#[given("the script adapter has two Python packages named pkg")]
+fn duplicate_files(world: &mut crate::World) {
+    let main = file("main.py", "python", "");
+    world.put(vec![main.clone(), file("a/pkg/__init__.py", "python", ""), file("b/pkg/__init__.py", "python", "")]);
+    world.put(main);
+}
+
+#[then("the script adapter leaves pkg unresolved")]
+fn duplicate(world: &mut crate::World) {
+    assert!(world.get::<ImportBindings>().files(world.get::<ParsedFile>(), "pkg", None).is_empty());
+}
+
+#[given(expr = "the script adapter has a Python child module and package statement {string}")]
+fn shadow(world: &mut crate::World, statement: String) {
+    let main = file("pkg/main.py", "python", "from . import tools");
+    world.put(vec![
+        main.clone(),
+        file("pkg/tools.py", "python", "def run(): pass"),
+        file("pkg/__init__.py", "python", &statement),
+    ]);
+    world.put(main);
+}
+
+#[then(expr = "the script adapter binds tools as a package attribute with {int} declarations")]
+fn attribute(world: &mut crate::World, count: usize) {
+    let entries = python::import_item(
+        world.get::<ImportBindings>(),
+        &request(world.get::<ParsedFile>(), ".", "from . import tools"),
     );
-    assert_eq!(selected(&ts, "run").len(), 1);
-    for (language, source) in [
-        ("typescript", "function run(x: string): void;"),
-        ("typescript", "class C { run(x: string): void; static run(x: unknown) {} }"),
-        ("javascript", "class C { run() {} static run() {} }"),
-        ("javascript", "class C { get run() {} run() {} }"),
-    ] {
-        assert!(selected(&file("a.ts", language, source), "run").is_empty(), "{source}");
+    assert_eq!(entries.len(), 1);
+    assert!(!entries[0].2);
+    assert_eq!(entries[0].1.len(), count);
+}
+
+#[then("the script adapter imports the child namespace and its run function")]
+fn child(world: &mut crate::World) {
+    let main = world.take::<ParsedFile>();
+    let ctx = world.take::<ImportBindings>();
+    let req = request(&main, ".", "from . import tools");
+    let entries = python::import_item(&ctx, &req);
+    assert!(entries[0].2);
+    assert_eq!(names(&entries[0].1), ["run"]);
+    assert_eq!(python::import_targets(&ctx, &req), vec![(".tools".into(), Some("file:pkg/tools.py".into()))]);
+}
+
+#[given(expr = "a {word} file {word} exports run")]
+fn exported_run(world: &mut crate::World, language: String, path: String) {
+    world.put(file(&path, &language, "export function run() {}"));
+}
+
+#[given(expr = "the script adapter imports run from {word}")]
+fn extensions(world: &mut crate::World, specifier: String) {
+    let module = world.take::<ParsedFile>();
+    let cases = ["javascript", "typescript", "tsx"].map(|importer| {
+        let main = file("main.ts", importer, &format!("import {{run}} from '{specifier}';"));
+        vec![main, module.clone()]
+    });
+    world.put(cases);
+    world.put(specifier);
+}
+
+#[when("the script adapter resolves the import for JavaScript, TypeScript and TSX")]
+fn resolve_extensions(world: &mut crate::World) {
+    let cases = world.take::<[Vec<ParsedFile>; 3]>();
+    world.put(cases.map(|files| (files[0].clone(), imports(files))));
+}
+
+#[then(expr = "the script adapter binds run from {word} in all three languages")]
+fn bound(world: &mut crate::World, path: String) {
+    for (main, ctx) in world.get::<[(ParsedFile, ImportBindings); 3]>() {
+        assert_eq!(ctx.files(main, world.get::<String>(), None)[0].source.path, path);
+        assert_eq!(names(&ctx.get(main, "run", 0).unwrap().targets), ["run"]);
     }
 }
-#[test]
-fn script_inheritance_rejects_receiver_alias_writes_and_own_fields() {
-    for (language, base, child, allowed) in [
-        ("python", "class Base:\n def run(self): pass\n", "class Child(Base): pass\n", true),
-        (
-            "python",
-            "class Base:\n def __init__(me):\n  alias = me\n  alias.run = other\n def run(self): pass\n",
-            "class Child(Base):\n def run(self): pass\n",
-            false,
-        ),
-        ("javascript", "class Base { run() {} }\n", "class Child extends Base {}", true),
-        ("javascript", "class Base { run() {} }\n", "class Child extends Base { run = other; }", false),
-        (
-            "javascript",
-            "class Base { constructor() { const alias = this; alias[key] = value; } run() {} }\n",
-            "class Child extends Base {}",
-            false,
-        ),
-        (
-            "javascript",
-            "class Base { run() {} }\n",
-            "class Child extends Base {}\nconst proto = Child.prototype; Object.assign(proto, changes);",
-            false,
-        ),
-    ] {
-        let file = file("a.py", language, &format!("{base}{child}"));
-        let resolver = CallResolver::new(&ParsedRepository { files: vec![file.clone()] });
-        let class = file.symbols.iter().find(|s| s.name == "Child").unwrap();
-        let members = file.source.language.as_str();
-        assert_eq!(
-            !adapter_for_language(members).instance_members(&resolver, class, "run").is_empty(),
-            allowed,
-            "{language}: {base}{child}"
-        );
-    }
+
+#[given(expr = "the script adapter can see {word}")]
+fn available(world: &mut crate::World, paths: String) {
+    let files = paths
+        .split(',')
+        .map(|path| {
+            let language = match path.rsplit('.').next().unwrap() {
+                "js" => "javascript",
+                "tsx" => "tsx",
+                "py" => "python",
+                _ => "typescript",
+            };
+            file(path, language, "")
+        })
+        .collect::<Vec<_>>();
+    world.put(files);
 }
-#[test]
-fn python_comprehension_iterables_and_nested_methods_hide_class_bindings() {
-    let source = "class C:\n x = 1\n values = [x for x in range(x)]\n def f(self):\n  return x\n";
+
+#[when(expr = "the script adapter resolves {word} from main.ts")]
+fn lookup(world: &mut crate::World, specifier: String) {
+    let matches = javascript::paths(&file("main.ts", "typescript", ""), &specifier, world.get::<Vec<ParsedFile>>());
+    world.put(matches.first().map_or_else(|| "none".to_owned(), |f| f.source.path.clone()));
+}
+
+#[when("the script adapter selects runtime declarations of run")]
+fn runtime(world: &mut crate::World) {
+    let (lang, source) = world.get::<(String, String)>();
+    let path = match lang.as_str() {
+        "python" => "a.py",
+        "javascript" => "a.js",
+        _ => "a.ts",
+    };
+    world.put(selected(&file(path, lang, source), "run"));
+}
+
+#[then(expr = "the script adapter selects only the last {string} declaration")]
+fn last(world: &mut crate::World, marker: String) {
+    let matches = world.get::<Vec<Symbol>>();
+    assert_eq!(matches.len(), 1);
+    assert_eq!(matches[0].start_byte, world.get::<(String, String)>().1.rfind(&marker).unwrap());
+}
+
+#[then("the script adapter selects no declaration")]
+fn none(world: &mut crate::World) {
+    assert!(world.get::<Vec<Symbol>>().is_empty());
+}
+
+#[when("the script adapter checks the inherited run method")]
+fn inheritance(world: &mut crate::World) {
+    let (language, source) = world.get::<(String, String)>();
+    let file = file("a.py", language, source);
+    let resolver = CallResolver::new(&ParsedRepository { files: vec![file.clone()] });
+    let class = file.symbols.iter().find(|s| s.name == "Child").unwrap();
+    world.put(!adapter_for_language(language).instance_members(&resolver, class, "run").is_empty());
+}
+
+#[then(expr = "the script adapter marks the receiver as usable: {word}")]
+fn usable(world: &mut crate::World, allowed: bool) {
+    assert_eq!(*world.get::<bool>(), allowed);
+}
+
+#[when("the Python adapter selects self.run")]
+fn self_run(world: &mut crate::World) {
+    let source = &world.get::<(String, String)>().1;
     let file = file("a.py", "python", source);
-    let syntax = Syntax::new(&file, adapter_for_language("python"));
+    let syntax = syntax(std::slice::from_ref(&file));
+    let identity = CallableIdentity::new(&ParsedRepository { files: vec![file.clone()] }, &syntax);
+    let mut site = call(&file, "run");
+    site.start_byte = source.rfind("self.run()").unwrap();
+    site.end_byte = site.start_byte + "self.run()".len();
+    site.qualifier = Some("self".into());
+    world.put(
+        !identity.select(&file, &site, file.symbols.iter().filter(|s| s.name == "run").cloned().collect()).is_empty(),
+    );
+}
+
+#[when("the JavaScript adapter checks the implicit receiver of this.run")]
+fn this_run(world: &mut crate::World) {
+    let source = &world.get::<(String, String)>().1;
+    let file = file("a.js", "javascript", source);
+    let resolver = CallResolver::new(&ParsedRepository { files: vec![file.clone()] });
+    let method = file.symbols.iter().find(|s| s.name == "caller").unwrap();
+    let mut site = call(&file, "run");
+    site.start_byte = source.find("this.run()").unwrap();
+    site.end_byte = site.start_byte + "this.run()".len();
+    let req = ResolutionRequest {
+        file: &file,
+        call: &site,
+        owner: resolver.owner(&site),
+        name: "run".into(),
+        qualifier: Some("this".into()),
+    };
+    world.put(javascript::implicit_receiver(&resolver, &req, method));
+}
+
+#[then("the Python adapter sees the class only in the comprehension iterable, outside the comprehension scope")]
+fn visibility(world: &mut crate::World) {
+    let source = &world.get::<(String, String)>().1;
+    let syntax = world.get::<Syntax>();
     let class = syntax.nodes().into_iter().find(|n| n.kind() == "class_definition").unwrap();
     let comprehension = syntax.nodes().into_iter().find(|n| n.kind() == "list_comprehension").unwrap();
     let iterable = source.find("range(x)").unwrap();
@@ -291,24 +335,4 @@ fn python_comprehension_iterables_and_nested_methods_hide_class_bindings() {
     assert!(syntax.visible(class, iterable));
     assert!(!syntax.visible(class, source.find("return x").unwrap() + 7));
     assert!(!syntax.visible(class, source.find("[x").unwrap() + 1));
-}
-#[test]
-fn script_implicit_this_allows_only_nested_arrow_functions() {
-    for (nested, allowed) in [("const f = () => this.run();", true), ("function f() { this.run(); }", false)] {
-        let source = format!("class C {{ run() {{}} caller() {{ {nested} }} }}");
-        let file = file("a.js", "javascript", &source);
-        let resolver = CallResolver::new(&ParsedRepository { files: vec![file.clone()] });
-        let method = file.symbols.iter().find(|s| s.name == "caller").unwrap();
-        let mut site = call(&file, "run");
-        site.start_byte = source.find("this.run()").unwrap();
-        site.end_byte = site.start_byte + "this.run()".len();
-        let req = ResolutionRequest {
-            file: &file,
-            call: &site,
-            owner: resolver.owner(&site),
-            name: "run".into(),
-            qualifier: Some("this".into()),
-        };
-        assert_eq!(javascript::implicit_receiver(&resolver, &req, method), allowed);
-    }
 }

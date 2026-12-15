@@ -96,61 +96,73 @@ fn assert_import_lookup_matches_walk(syntax: &Syntax, language: &str, line: usiz
     }
 }
 
-#[test]
-fn indexed_import_lookup_matches_full_walk_including_ambiguity_and_missing_lines() {
-    for (language, source) in [
-        ("python", "import first; import second\ndef f():\n import nested\n"),
-        ("javascript", "import { x } from 'first';\nconst y = require('second');\n"),
-        ("rust", "use first::{x, y};\nmod nested { use second::z; }\n"),
-        ("elixir", "alias First\nimport Second\nrequire Third\n"),
-    ] {
-        let mut parsed = file(source, vec![]);
-        parsed.source.language = language.into();
-        let syntax = Syntax::new(&parsed, get_resolution_adapter(language));
-        (0..=source.lines().count() + 1).for_each(|line| assert_import_lookup_matches_walk(&syntax, language, line));
-    }
+use cucumber::{gherkin::Step, given, then, when};
+
+#[given(regex = r"^resolution reads imports from (\w+)$")]
+fn imports(world: &mut crate::World, language: String, step: &Step) {
+    let source = step.docstring.as_ref().unwrap().trim_start();
+    let mut parsed = file(source, vec![]);
+    parsed.source.language = language.clone();
+    world.put((language, parsed, source.lines().count()));
 }
 
-#[test]
-fn enclosing_owner_includes_exact_boundaries_and_uses_narrowest_span() {
-    let resolver = resolver(file(
-        "",
-        vec![
-            symbol(("outer", "outer", "file:a.py"), ("function", 0, 100)),
-            symbol(("inner", "inner", "outer"), ("function", 20, 25)),
-            symbol(("overlap", "overlap", "outer"), ("function", 21, 30)),
-        ],
-    ));
-    assert_eq!(resolver.owner(&call(20, 25, "f")).unwrap().key, "inner");
-    assert!(resolver.owner(&call(101, 102, "f")).is_none());
+#[when("resolution indexes import locations")]
+fn index_imports(world: &mut crate::World) {
+    let (language, parsed, count) = world.take::<(String, ParsedFile, usize)>();
+    let syntax = Syntax::new(&parsed, get_resolution_adapter(&language));
+    world.put((language, syntax, count));
 }
-#[test]
-fn ancestors_stop_on_cycle_and_lexical_ignores_unrelated_nested_symbols() {
-    let owner = symbol(("owner", "owner", "cycle"), ("function", 0, 10));
-    let cycle = symbol(("cycle", "cycle", "owner"), ("function", 0, 10));
-    let resolver = resolver(file(
-        "",
-        vec![
-            owner.clone(),
-            cycle,
-            symbol(("unrelated", "run", "elsewhere"), ("function", 0, 0)),
-            symbol(("global", "run", "file:a.py"), ("function", 0, 0)),
-            symbol(("local", "run", "owner"), ("function", 0, 0)),
-        ],
-    ));
-    assert_eq!(resolver.ancestors(Some(&owner)).len(), 2);
-    assert_eq!(resolver.lexical(&resolver.files["a.py"], "run", Some(&owner))[0].key, "local");
+
+#[then("resolution agrees with a full walk for exact, unknown and absent imports on and beyond every line")]
+fn check_index(world: &mut crate::World) {
+    let (language, syntax, count) = world.get::<(String, Syntax, usize)>();
+    (0..=*count + 1).for_each(|line| assert_import_lookup_matches_walk(syntax, language, line));
+}
+
+#[given("resolution has these declarations")]
+fn declarations(world: &mut crate::World, step: &Step) {
+    let symbols = step
+        .table
+        .as_ref()
+        .unwrap()
+        .rows
+        .iter()
+        .skip(1)
+        .map(|row| symbol((&row[0], &row[1], &row[2]), (&row[3], row[4].parse().unwrap(), row[5].parse().unwrap())))
+        .collect();
+    world.put(file("", symbols));
+}
+
+#[when(regex = r"^resolution seeks the owner of a call from (\d+) to (\d+)$")]
+fn owner(world: &mut crate::World, start: usize, end: usize) {
+    let resolver = resolver(world.take::<ParsedFile>());
+    world.put(resolver.owner(&call(start, end, "f")).map(|s| s.key.clone()));
+}
+
+#[then(regex = r"^resolution identifies call owner (\w+)$")]
+fn check_owner(world: &mut crate::World, expected: String) {
+    assert_eq!(world.get::<Option<String>>().as_deref().unwrap_or("none"), expected);
+}
+
+#[when("resolution indexes the declarations")]
+fn index_declarations(world: &mut crate::World) {
+    let file = world.take::<ParsedFile>();
+    world.put(resolver(file));
+}
+
+#[then("resolution stops after both ancestors and selects local run inside owner and global run outside")]
+fn lexical_scope(world: &mut crate::World) {
+    let resolver = world.get::<CallResolver>();
+    let owner = &resolver.files["a.py"].symbols[0];
+    assert_eq!(owner.key, "owner");
+    assert_eq!(resolver.ancestors(Some(owner)).len(), 2);
+    assert_eq!(resolver.lexical(&resolver.files["a.py"], "run", Some(owner))[0].key, "local");
     assert_eq!(resolver.lexical(&resolver.files["a.py"], "run", None)[0].key, "global");
 }
-#[test]
-fn named_lookup_does_not_guess_unrelated_declarations_without_fallback() {
-    let resolver = resolver(file(
-        "",
-        vec![
-            symbol(("hidden", "run", "elsewhere"), ("function", 0, 0)),
-            symbol(("type", "run", "elsewhere"), ("class", 0, 0)),
-        ],
-    ));
+
+#[then("resolution finds only the hidden function and only with fallback enabled")]
+fn fallback(world: &mut crate::World) {
+    let resolver = world.get::<CallResolver>();
     let call = call(0, 0, "run");
     let request = ResolutionRequest {
         file: &resolver.files["a.py"],
@@ -162,16 +174,22 @@ fn named_lookup_does_not_guess_unrelated_declarations_without_fallback() {
     assert!(resolver.named(&request, false).is_empty());
     assert_eq!(resolver.named(&request, true).iter().map(|s| s.key.as_str()).collect::<Vec<_>>(), ["hidden"]);
 }
-#[test]
-fn visible_assignment_blocks_global_fallback() {
+
+#[given("resolution sees run reassigned before a call and a hidden run function elsewhere")]
+fn reassigned(world: &mut crate::World) {
     let source = "run = replacement\nrun()\n";
-    let resolver = resolver(file(source, vec![symbol(("hidden", "run", "elsewhere"), ("function", 0, 0))]));
+    world.put(file(source, vec![symbol(("hidden", "run", "elsewhere"), ("function", 0, 0))]));
     let start = source.rfind("run()").unwrap();
-    let site = call(start, start + 5, "run");
-    assert!(resolver.resolve(&site, None).is_empty());
+    world.put(call(start, start + 5, "run"));
 }
-#[test]
-fn public_edges_keep_order_evidence_relationship_and_external_identity() {
+
+#[then("resolution does not fall back to the hidden function for the reassigned call")]
+fn no_fallback(world: &mut crate::World) {
+    assert!(world.get::<CallResolver>().resolve(world.get::<Call>(), None).is_empty());
+}
+
+#[given("resolution finds a missing import, a base class and two uses of an unknown callable")]
+fn external_uses(world: &mut crate::World) {
     let source = "import missing\nclass Derived(Base): pass\nunknown()\nunknown()\n";
     let start = source.find("class").unwrap();
     let end = source.find("\nunknown").unwrap();
@@ -190,7 +208,12 @@ fn public_edges_keep_order_evidence_relationship_and_external_identity() {
     reference.relationship = "REFERENCES".into();
     let later = source.rfind("unknown()").unwrap();
     file.calls = vec![reference, call(later, later + 9, "unknown")];
-    let graph = resolve_connections(&ParsedRepository { files: vec![file] }).unwrap();
+    world.put(ParsedRepository { files: vec![file] });
+}
+
+#[then("resolution emits imports, inheritance, references and calls in order")]
+fn edge_order(world: &mut crate::World) {
+    let graph = world.get::<ResolvedGraph>();
     assert_eq!(
         graph.connections.iter().map(|e| e.type_.as_str()).collect::<Vec<_>>(),
         ["IMPORTS", "INHERITS", "REFERENCES", "CALLS"]
@@ -199,13 +222,18 @@ fn public_edges_keep_order_evidence_relationship_and_external_identity() {
         graph.external_nodes.iter().map(|n| n.kind.as_str()).collect::<Vec<_>>(),
         ["module", "type", "callable"]
     );
+}
+
+#[then("resolution retains import evidence and shares the external callable")]
+fn external_evidence(world: &mut crate::World) {
+    let graph = world.get::<ResolvedGraph>();
     assert_eq!(graph.connections[2].target_key, graph.connections[3].target_key);
     assert_eq!(graph.connections[2].source_key, "file:a.py");
     assert_eq!(graph.connections[0].confidence, "EXTRACTED");
     assert_eq!(graph.connections[0].evidence.as_deref(), Some("import missing"));
 }
-#[test]
-fn resolved_call_uses_containing_symbol_as_source() {
+#[given("resolution finds caller invoking target in the same file")]
+fn internal_call(world: &mut crate::World) {
     let source = "def target(): pass\ndef caller():\n target()\n";
     let caller = source.find("def caller").unwrap();
     let target = symbol(("target", "target", "file:a.py"), ("function", 0, source.find('\n').unwrap()));
@@ -213,7 +241,12 @@ fn resolved_call_uses_containing_symbol_as_source() {
         file(source, vec![target, symbol(("caller", "caller", "file:a.py"), ("function", caller, source.len() - 1))]);
     let start = source.rfind("target()").unwrap();
     file.calls.push(call(start, start + 8, "target"));
-    let graph = resolve_connections(&ParsedRepository { files: vec![file] }).unwrap();
+    world.put(ParsedRepository { files: vec![file] });
+}
+
+#[then("resolution connects caller to target without external nodes")]
+fn internal_edge(world: &mut crate::World) {
+    let graph = world.get::<ResolvedGraph>();
     assert_eq!(graph.connections[0].source_key, "caller");
     assert_eq!(graph.connections[0].target_key, "target");
     assert!(graph.external_nodes.is_empty());

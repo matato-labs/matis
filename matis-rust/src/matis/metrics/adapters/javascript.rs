@@ -392,29 +392,39 @@ pub fn implicit_receiver(resolver: &CallResolver, request: &ResolutionRequest<'_
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[test]
-    fn explicit_inputs_and_type_imports() {
-        let source = b"import {type Foo, type Bar} from './a';\nconst f = (this: Foo, x: number) => x;";
-        let mut parser = tree_sitter::Parser::new();
-        parser.set_language(&tree_sitter_language_pack::get_language("typescript").unwrap()).unwrap();
-        let tree = parser.parse(source, None).unwrap();
+    use cucumber::{then, when};
+
+    #[then("the script adapter recognizes a type-only import and excludes this from arrow inputs")]
+    fn type_only(world: &mut crate::World) {
+        let tree = world.get::<tree_sitter::Tree>();
+        let source = world.get::<(String, String)>().1.as_bytes();
         let nodes: Vec<_> = crate::syntax::walk(tree.root_node()).collect();
         assert!(import_type_only(nodes.iter().copied().find(|n| n.kind() == "import_statement")));
         let arrow = nodes.into_iter().find(|n| n.kind() == "arrow_function").unwrap();
         assert_eq!(parameter_count(arrow, source), Some(1));
     }
-    #[test]
-    fn regex_word_classes_match_python_unicode_rules() {
-        assert!(NAMED_IMPORT.is_match("é² as value"));
-        assert!(!NAMED_IMPORT.is_match("e\u{301} as value"));
-        assert_eq!(import_clause("x\u{301}import value from './a'"), "value");
-        assert!(EXPORT_TYPE.is_match("export type\u{301}"));
-        assert!(NAMED_IMPORT.is_match("\u{1c}value\u{1f}"));
+
+    #[when("the adapter determines the script import path")]
+    fn path(world: &mut crate::World) {
+        let input = world.get::<String>();
+        world.put(import_path(input));
     }
-    #[test]
-    fn import_paths_and_clauses() {
-        assert_eq!(import_path("import A from './a'"), "./a");
-        assert_eq!(import_clause("import type {A as B} from './a'"), "type {A as B}");
-        assert_eq!(import_clause("import './a'"), "");
+
+    #[when("the adapter determines the script import clause")]
+    fn clause(world: &mut crate::World) {
+        let input = world.get::<String>();
+        world.put(import_clause(input));
+    }
+
+    #[when("the adapter determines the named script import status")]
+    fn named(world: &mut crate::World) {
+        let input = world.get::<String>();
+        world.put(NAMED_IMPORT.is_match(input).to_string());
+    }
+
+    #[when("the adapter determines the type export status")]
+    fn export_type(world: &mut crate::World) {
+        let input = world.get::<String>();
+        world.put(EXPORT_TYPE.is_match(input).to_string());
     }
 }

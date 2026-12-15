@@ -27,17 +27,20 @@ pub fn count_parameters(parameters: Option<Node<'_>>, excluded: &[&str]) -> Opti
 mod tests {
     use super::*;
     use crate::syntax::walk;
+    use cucumber::then;
 
-    #[test]
-    fn parameter_count_excludes_comments_and_unknown_headers() {
-        let mut parser = tree_sitter::Parser::new();
-        parser.set_language(&tree_sitter_language_pack::get_language("java").unwrap()).unwrap();
-        let tree = parser.parse(b"class A { void f(int a, /* skip */ int b) {} }", None).unwrap();
+    #[then("the parameter adapter counts two inputs and leaves missing headers unmeasured")]
+    fn comments(world: &mut crate::World) {
+        let tree = world.get::<tree_sitter::Tree>();
         let node = walk(tree.root_node()).find(|n| n.kind() == "method_declaration").unwrap();
         assert_eq!(count_parameters(parameter_node(node, &[]), &[]), Some(2));
         assert_eq!(count_parameters(None, &[]), None);
-        let invalid = parser.parse(b"class A { void f(int a, int) {} }", None).unwrap();
-        let parameters = walk(invalid.root_node()).find(|n| n.kind() == "formal_parameters").unwrap();
+    }
+
+    #[then("the parameter adapter leaves malformed headers unmeasured")]
+    fn invalid(world: &mut crate::World) {
+        let tree = world.get::<tree_sitter::Tree>();
+        let parameters = walk(tree.root_node()).find(|n| n.kind() == "formal_parameters").unwrap();
         assert_eq!(count_parameters(Some(parameters), &[]), None);
     }
 }

@@ -99,22 +99,32 @@ pub fn write_target(node: Node<'_>) -> Option<Node<'_>> {
 mod tests {
     use super::*;
     use crate::syntax::walk;
+    use cucumber::{given, then, when};
 
-    #[test]
-    fn inventory_is_sorted_and_marks_registration_only() {
-        let coverage = receiver_coverage(&["z", "go", "c"], &["go"]);
-        assert_eq!(coverage.as_object().unwrap().keys().map(String::as_str).collect::<Vec<_>>(), ["c", "go", "z"]);
-        assert_eq!(coverage["go"]["status"], "dedicated");
-        assert_eq!(coverage["c"]["hooks"], json!([]));
-    }
+    #[then("the generic adapter unwraps nested parentheses to the identifier and preserves absence")]
+    fn unwrap(world: &mut crate::World) {
+        let tree = world.get::<tree_sitter::Tree>();
 
-    #[test]
-    fn unwraps_only_single_child_parentheses() {
-        let mut parser = tree_sitter::Parser::new();
-        parser.set_language(&tree_sitter_language_pack::get_language("javascript").unwrap()).unwrap();
-        let tree = parser.parse(b"((x))();", None).unwrap();
         let outer = walk(tree.root_node()).find(|n| n.kind() == "parenthesized_expression").unwrap();
         assert_eq!(unwrapped(Some(outer)).unwrap().kind(), "identifier");
         assert!(unwrapped(None).is_none());
+    }
+
+    #[given("the adapter inventory lists z, go and c")]
+    fn inventory_fixture(world: &mut crate::World) {
+        world.put(["z", "go", "c"]);
+    }
+
+    #[when("the adapter registers only go for receiver resolution")]
+    fn inventory_observe(world: &mut crate::World) {
+        world.put(receiver_coverage(world.get::<[&str; 3]>(), &["go"]));
+    }
+
+    #[then("the adapter sorts the inventory and shows no hooks for c")]
+    fn inventory(world: &mut crate::World) {
+        let coverage = world.get::<serde_json::Value>();
+        assert_eq!(coverage.as_object().unwrap().keys().map(String::as_str).collect::<Vec<_>>(), ["c", "go", "z"]);
+        assert_eq!(coverage["go"]["status"], "dedicated");
+        assert_eq!(coverage["c"]["hooks"], json!([]));
     }
 }

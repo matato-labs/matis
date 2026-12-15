@@ -1,17 +1,15 @@
 //! Regression tests for mutation output preservation and the analysis lock boundary.
+use cucumber::{given, then, when};
 use matis::mutations::{config::MutationConfig, digest, runner::MutationRunner};
 use serde_json::{Value, json};
 use std::{
     fs,
     path::Path,
     process::{Child, Command, Stdio},
-    sync::Mutex,
     time::{Duration, Instant},
 };
 
 const SOURCE: &[u8] = b"value = 1 < 2\n";
-// Forks in other tests can retain directory locks until exec closes inherited descriptors.
-static TEST_LOCK: Mutex<()> = Mutex::new(());
 
 fn config() -> MutationConfig {
     MutationConfig::from_value(&json!({"targets": {"unit": {
@@ -44,12 +42,19 @@ fn project_config(root: &Path, rules: Value, script: &str) {
     .unwrap();
 }
 
-#[test]
-fn cli_runs_only_selected_targets_even_when_sources_overlap() {
-    let _guard = TEST_LOCK.lock().unwrap();
+#[given("a mutation campaign project with a comparison")]
+fn setup(world: &mut crate::World) {
     let project = tempfile::tempdir().unwrap();
-    let root = project.path();
-    fs::write(root.join("source.py"), SOURCE).unwrap();
+    fs::write(project.path().join("source.py"), SOURCE).unwrap();
+    world.put(project);
+}
+fn root(world: &crate::World) -> &Path {
+    world.get::<tempfile::TempDir>().path()
+}
+
+#[given("two mutation targets cover the same comparison")]
+fn overlap(world: &mut crate::World) {
+    let root = root(world);
     let target = |script: &str| {
         json!({
             "sources": ["source.py"], "command": ["python3", "-c", script], "timeoutSeconds": 5
@@ -67,7 +72,17 @@ fn cli_runs_only_selected_targets_even_when_sources_overlap() {
         .unwrap(),
     )
     .unwrap();
-    let output = command(root, "results").output().unwrap();
+}
+
+#[when(regex = r"^the selected mutation target writes to (\S+)$")]
+fn selected(world: &mut crate::World, name: String) {
+    world.put(command(root(world), &name).output().unwrap());
+}
+
+#[then("only the selected mutation target runs and restores the source")]
+fn selected_only(world: &mut crate::World) {
+    let root = root(world);
+    let output = world.get::<std::process::Output>();
     assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
     let results = fs::read_to_string(root.join("results")).unwrap();
     let results: Vec<Value> = results.lines().map(|line| serde_json::from_str(line).unwrap()).collect();
@@ -76,11 +91,21 @@ fn cli_runs_only_selected_targets_even_when_sources_overlap() {
     assert_eq!(results[0]["targets"].as_array().unwrap().len(), 1);
     assert_eq!(results[0]["targets"][0]["name"], "unit");
     assert_eq!(fs::read(root.join("source.py")).unwrap(), SOURCE);
+}
 
+#[when("the mutation candidates are saved before the source changes")]
+fn save(world: &mut crate::World) {
+    let root = root(world);
     let database = root.join("database.sqlite");
     matis::bootstrap::migrate_database(Some(&database)).unwrap();
     let artifact = matis::indexer::analyze_repository(root).unwrap();
     matis::bootstrap::repository_service(Some(&database)).unwrap().save_folder(root, &artifact).unwrap();
+}
+
+#[then("saved mutation reports and runs reject stale candidates but live runs succeed")]
+fn stale(world: &mut crate::World) {
+    let root = root(world);
+    let database = root.join("database.sqlite");
     for source in [SOURCE, b"value = 3 < 4\n".as_slice()] {
         fs::write(root.join("source.py"), source).unwrap();
         assert_saved_cli_uses_saved_candidates(root, &database, source);
@@ -106,139 +131,145 @@ fn assert_saved_cli_uses_saved_candidates(root: &Path, database: &Path, source: 
     }
 }
 
-#[test]
-fn api_protects_sources_without_manifests_or_target_mapping() {
-    let _guard = TEST_LOCK.lock().unwrap();
-    let project = tempfile::tempdir().unwrap();
-    let root = project.path();
-    fs::write(root.join("source.py"), SOURCE).unwrap();
-    fs::write(root.join("unselected.py"), b"value = 42\n").unwrap();
-    let settings = config();
+#[given("an unselected mutation source has no candidate")]
+fn unselected(world: &mut crate::World) {
+    fs::write(root(world).join("unselected.py"), b"value = 42\n").unwrap();
+}
+
+#[when(regex = r"^the mutation API writes (empty|mapped|unmapped) results to (\S+)$")]
+fn api(world: &mut crate::World, mapping: String, name: String) {
+    let root = root(world);
+    let settings = if mapping == "unmapped" { MutationConfig::default() } else { config() };
     let runner = MutationRunner::new(root, &settings).unwrap();
     assert!(MutationRunner::new(root, &settings).is_err());
-    let mutations = [manifest()];
-    for (manifests, name, original) in [
-        (&[][..], "source.py", SOURCE),
-        (&[], "unselected.py", b"value = 42\n".as_slice()),
-        (mutations.as_slice(), "source.py", SOURCE),
-        (mutations.as_slice(), "unselected.py", b"value = 42\n".as_slice()),
-    ] {
-        assert!(runner.run(manifests, &root.join(name)).is_err());
-        assert_eq!(fs::read(root.join(name)).unwrap(), original);
-    }
-    let unmapped = MutationConfig::default();
+    let mutations = if mapping == "empty" { vec![] } else { vec![manifest()] };
+    let rejected = runner.run(&mutations, &root.join(name)).is_err();
     drop(runner);
-    let runner = MutationRunner::new(root, &unmapped).unwrap();
-    assert!(runner.run(&[manifest()], &root.join("unselected.py")).is_err());
-    assert_eq!(fs::read(root.join("unselected.py")).unwrap(), b"value = 42\n");
+    world.put(rejected);
+}
+
+#[then("the mutation API refuses the output path")]
+fn rejected(world: &mut crate::World) {
+    assert!(*world.get::<bool>());
+}
+
+#[then("both mutation source files remain unchanged")]
+fn preserved(world: &mut crate::World) {
+    assert_eq!(fs::read(root(world).join("source.py")).unwrap(), SOURCE);
+    assert_eq!(fs::read(root(world).join("unselected.py")).unwrap(), b"value = 42\n");
 }
 
 #[cfg(unix)]
-#[test]
-fn ignored_sources_and_resolved_aliases_are_protected_by_api_and_cli() {
-    let _guard = TEST_LOCK.lock().unwrap();
-    let project = tempfile::tempdir().unwrap();
-    let root = project.path();
+#[given("mutation analysis ignores the source and an aliased source directory")]
+fn ignored(world: &mut crate::World) {
+    let root = root(world);
     fs::create_dir(root.join("ignored")).unwrap();
     fs::write(root.join("source.py"), SOURCE).unwrap();
     fs::write(root.join("ignored/source.py"), SOURCE).unwrap();
     fs::write(root.join(".matisignore"), "source.py\nignored/\n").unwrap();
     std::os::unix::fs::symlink("ignored", root.join("alias")).unwrap();
     project_config(root, json!([]), "pass");
-    let settings = config();
-    for output in ["source.py", "ignored/source.py", "alias/source.py"] {
-        let runner = MutationRunner::new(root, &settings).unwrap();
-        assert!(runner.run(&[], &root.join(output)).is_err());
-        drop(runner);
-        let result = command(root, output).output().unwrap();
-        assert!(!result.status.success());
-        assert!(String::from_utf8_lossy(&result.stderr).contains("cannot overwrite source"));
-        assert_eq!(fs::read(root.join(output)).unwrap(), SOURCE);
-        assert!(!root.join(format!("{output}.logs")).exists());
-    }
 }
 
-#[test]
-fn nested_roots_conflict_in_both_directions_before_cli_analysis() {
-    let _guard = TEST_LOCK.lock().unwrap();
-    let project = tempfile::tempdir().unwrap();
-    let root = project.path();
+#[then("the mutation command refuses to overwrite a source")]
+fn refused(world: &mut crate::World) {
+    let result = world.get::<std::process::Output>();
+    assert!(!result.status.success());
+    assert!(String::from_utf8_lossy(&result.stderr).contains("cannot overwrite source"));
+}
+
+#[then(regex = r"^the ignored mutation source (\S+) is intact without logs$")]
+fn no_logs(world: &mut crate::World, output: String) {
+    let root = root(world);
+    assert_eq!(fs::read(root.join(&output)).unwrap(), SOURCE);
+    assert!(!root.join(format!("{output}.logs")).exists());
+}
+
+#[given("a nested mutation project")]
+fn nested(world: &mut crate::World) {
+    let root = root(world);
     let sub = root.join("sub");
     fs::create_dir(&sub).unwrap();
     for directory in [root, sub.as_path()] {
         fs::write(directory.join("source.py"), SOURCE).unwrap();
         project_config(directory, json!([]), "pass");
     }
+}
+
+#[when(regex = r"^a mutation runner holds the (parent|child) project during a competing start$")]
+fn compete(world: &mut crate::World, which: String) {
+    let root = root(world);
+    let sub = root.join("sub");
+    let (held, competing) = if which == "parent" { (root, sub.as_path()) } else { (sub.as_path(), root) };
     let settings = config();
-    for (held, competing) in [(root, sub.as_path()), (sub.as_path(), root)] {
-        let runner = MutationRunner::new(held, &settings).unwrap();
-        assert!(MutationRunner::new(competing, &settings).is_err());
-        let result = command(competing, "results").output().unwrap();
-        assert!(!result.status.success());
-        let error = String::from_utf8_lossy(&result.stderr);
-        assert!(error.contains("project is locked"), "{error}");
-        assert!(!error.contains("Analyzing source files"), "{error}");
-        assert!(!competing.join("results").exists());
-        assert_eq!(fs::read(sub.join("source.py")).unwrap(), SOURCE);
-        drop(runner);
-        assert!(MutationRunner::new(competing, &settings).is_ok());
+    let runner = MutationRunner::new(held, &settings).unwrap();
+    assert!(MutationRunner::new(competing, &settings).is_err());
+    let result = command(competing, "results").output().unwrap();
+    drop(runner);
+    assert!(MutationRunner::new(competing, &settings).is_ok());
+    world.put(result);
+}
+
+#[then("the competing mutation command stops before analysis")]
+fn lock_error(world: &mut crate::World) {
+    let result = world.get::<std::process::Output>();
+    assert!(!result.status.success());
+    let error = String::from_utf8_lossy(&result.stderr);
+    assert!(error.contains("project is locked"), "{error}");
+    assert!(!error.contains("Analyzing source files"), "{error}");
+}
+
+#[then("neither nested mutation project produces results or changes source")]
+fn intact(world: &mut crate::World) {
+    for dir in [root(world).to_path_buf(), root(world).join("sub")] {
+        assert!(!dir.join("results").exists());
+        assert_eq!(fs::read(dir.join("source.py")).unwrap(), SOURCE);
     }
 }
 
 #[cfg(unix)]
-#[test]
-fn symlinked_results_preserve_the_destination_even_without_manifests() {
-    let _guard = TEST_LOCK.lock().unwrap();
-    let project = tempfile::tempdir().unwrap();
-    let root = project.path();
+#[given("the mutation results path links to an existing file")]
+fn link(world: &mut crate::World) {
+    let root = root(world);
     fs::write(root.join("keep.txt"), b"keep").unwrap();
     std::os::unix::fs::symlink(root.join("keep.txt"), root.join("results")).unwrap();
-    let settings = config();
-    let runner = MutationRunner::new(root, &settings).unwrap();
-    assert!(runner.run(&[], &root.join("results")).is_err());
+}
+
+#[then("the mutation results link and destination are preserved")]
+fn linked(world: &mut crate::World) {
+    let root = root(world);
     assert_eq!(fs::read(root.join("keep.txt")).unwrap(), b"keep");
     assert!(root.join("results").is_symlink());
 }
 
-#[test]
-fn cli_protects_empty_rules_and_unselected_candidate_free_sources() {
-    let _guard = TEST_LOCK.lock().unwrap();
-    let project = tempfile::tempdir().unwrap();
-    let root = project.path();
-    fs::write(root.join("source.py"), SOURCE).unwrap();
-    fs::write(root.join("unselected.py"), b"value = 42\n").unwrap();
-    for (rules, name, original) in [
-        (json!([]), "source.py", SOURCE),
-        (json!([]), "unselected.py", b"value = 42\n".as_slice()),
-        (json!(["comparison.less-to-greater"]), "source.py", SOURCE),
-        (json!(["comparison.less-to-greater"]), "unselected.py", b"value = 42\n".as_slice()),
-    ] {
-        project_config(root, rules, "pass");
-        let output = command(root, name).output().unwrap();
-        assert!(!output.status.success());
-        assert!(String::from_utf8_lossy(&output.stderr).contains("cannot overwrite source"));
-        assert_eq!(fs::read(root.join(name)).unwrap(), original);
-    }
+#[given(regex = r"^mutation project rules are (empty|enabled)$")]
+fn rules(world: &mut crate::World, selection: String) {
+    let rules = if selection == "empty" { json!([]) } else { json!(["comparison.less-to-greater"]) };
+    project_config(root(world), rules, "pass");
 }
 
-#[test]
-fn hardlinked_results_and_logs_never_truncate_sources_or_config_and_allow_reruns() {
-    let _guard = TEST_LOCK.lock().unwrap();
-    let project = tempfile::tempdir().unwrap();
-    let root = project.path();
-    fs::write(root.join("source.py"), SOURCE).unwrap();
+#[given(regex = r"^mutation results and logs are hard links to (\S+) and (\S+)$")]
+fn hardlinks(world: &mut crate::World, result_link: String, log_link: String) {
+    let root = root(world);
     fs::write(root.join("matis.json"), b"{}\n").unwrap();
     fs::create_dir(root.join("results.logs")).unwrap();
+    fs::hard_link(root.join(result_link), root.join("results")).unwrap();
+    fs::hard_link(root.join(log_link), root.join("results.logs/0-0.log")).unwrap();
+}
+
+#[when("the mutation API runs twice with the same runner")]
+fn twice(world: &mut crate::World) {
+    let root = root(world);
     let settings = config();
     let runner = MutationRunner::new(root, &settings).unwrap();
-    for (result_link, log_link) in [("source.py", "matis.json"), ("matis.json", "source.py")] {
-        let _ = fs::remove_file(root.join("results"));
-        let _ = fs::remove_file(root.join("results.logs/0-0.log"));
-        fs::hard_link(root.join(result_link), root.join("results")).unwrap();
-        fs::hard_link(root.join(log_link), root.join("results.logs/0-0.log")).unwrap();
-        assert_preserved_run(&runner, root);
-        assert_preserved_run(&runner, root);
-    }
+    assert_preserved_run(&runner, root);
+    assert_preserved_run(&runner, root);
+}
+
+#[then("the mutation rerun preserves source and configuration")]
+fn originals(world: &mut crate::World) {
+    assert_eq!(fs::read(root(world).join("source.py")).unwrap(), SOURCE);
+    assert_eq!(fs::read(root(world).join("matis.json")).unwrap(), b"{}\n");
 }
 
 fn assert_preserved_run(runner: &MutationRunner<'_>, root: &Path) {
@@ -267,41 +298,22 @@ fn await_ready(process: &mut Process, root: &Path) {
     }
 }
 
-#[test]
-fn sibling_campaigns_run_concurrently() {
-    let _guard = TEST_LOCK.lock().unwrap();
-    let project = tempfile::tempdir().unwrap();
-    let first_root = project.path().join("first");
-    let second_root = project.path().join("second");
+#[given("two sibling mutation projects")]
+fn siblings(world: &mut crate::World) {
+    let first_root = root(world).join("first");
+    let second_root = root(world).join("second");
     for root in [&first_root, &second_root] {
         fs::create_dir(root).unwrap();
         fs::write(root.join("source.py"), SOURCE).unwrap();
     }
-    project_config(
-        &first_root,
-        json!(["comparison.less-to-greater"]),
-        "from pathlib import Path; import time; Path('ready').touch()\nwhile not Path('release').exists(): time.sleep(0.01)",
-    );
+
     project_config(&second_root, json!(["comparison.less-to-greater"]), "pass");
-    let mut first =
-        Process(command(&first_root, "results").stdout(Stdio::null()).stderr(Stdio::inherit()).spawn().unwrap());
-    await_ready(&mut first, &first_root);
-    let second = command(&second_root, "results").output().unwrap();
-    assert!(second.status.success(), "{}", String::from_utf8_lossy(&second.stderr));
-    assert!(first.0.try_wait().unwrap().is_none());
-    assert_ne!(fs::read(first_root.join("source.py")).unwrap(), SOURCE);
-    assert_eq!(fs::read(second_root.join("source.py")).unwrap(), SOURCE);
-    fs::write(first_root.join("release"), b"").unwrap();
-    assert!(first.0.wait().unwrap().success());
-    assert_eq!(fs::read(first_root.join("source.py")).unwrap(), SOURCE);
 }
 
-#[test]
-fn cross_process_lock_precedes_cli_analysis_and_survives_until_restoration() {
-    let _guard = TEST_LOCK.lock().unwrap();
-    let project = tempfile::tempdir().unwrap();
-    let root = project.path();
-    fs::write(root.join("source.py"), SOURCE).unwrap();
+#[given(regex = r"^an active mutation command pauses in project (\S+)$")]
+fn pause(world: &mut crate::World, folder: String) {
+    let dir = root(world).join(folder);
+    let root = dir.as_path();
     project_config(
         root,
         json!(["comparison.less-to-greater"]),
@@ -310,15 +322,44 @@ fn cross_process_lock_precedes_cli_analysis_and_survives_until_restoration() {
     let mut first = Process(command(root, "first").stdout(Stdio::null()).stderr(Stdio::inherit()).spawn().unwrap());
     await_ready(&mut first, root);
     assert_ne!(fs::read(root.join("source.py")).unwrap(), SOURCE);
-    let second = command(root, "second").output().unwrap();
-    assert!(!second.status.success());
-    let error = String::from_utf8_lossy(&second.stderr);
-    assert!(error.contains("project is locked"), "{error}");
-    assert!(!error.contains("Analyzing source files"), "analysis ran before locking: {error}");
+
+    world.put(first);
+}
+
+#[when("a mutation campaign starts in the sibling project")]
+fn concurrent(world: &mut crate::World) {
+    world.put(command(&root(world).join("second"), "results").output().unwrap());
+}
+
+#[then("the sibling mutation campaign completes while the first source is still edited")]
+fn independent(world: &mut crate::World) {
+    let first_root = root(world).join("first");
+    let second_root = root(world).join("second");
+    let second = world.get::<std::process::Output>();
+    assert!(second.status.success(), "{}", String::from_utf8_lossy(&second.stderr));
+    let mut first = world.take::<Process>();
+
+    assert!(first.0.try_wait().unwrap().is_none());
+    assert_ne!(fs::read(first_root.join("source.py")).unwrap(), SOURCE);
+    assert_eq!(fs::read(second_root.join("source.py")).unwrap(), SOURCE);
+    fs::write(first_root.join("release"), b"").unwrap();
+    assert!(first.0.wait().unwrap().success());
+    assert_eq!(fs::read(first_root.join("source.py")).unwrap(), SOURCE);
+}
+
+#[then("the active mutation project stays locked through restoration")]
+fn locked(world: &mut crate::World) {
+    let root = root(world);
     assert!(!root.join("second").exists());
     let settings = config();
     assert!(MutationRunner::new(&root.join("."), &settings).is_err());
     assert_ne!(fs::read(root.join("source.py")).unwrap(), SOURCE);
+}
+
+#[when("the paused mutation command finishes")]
+fn release(world: &mut crate::World) {
+    let mut first = world.take::<Process>();
+    let root = root(world);
     fs::write(root.join("release"), b"").unwrap();
     let deadline = Instant::now() + Duration::from_secs(10);
     loop {
@@ -330,6 +371,11 @@ fn cross_process_lock_precedes_cli_analysis_and_survives_until_restoration() {
         std::thread::sleep(Duration::from_millis(10));
     }
     assert_eq!(fs::read(root.join("source.py")).unwrap(), SOURCE);
+}
+
+#[then("a new mutation campaign succeeds after restoration")]
+fn rerun(world: &mut crate::World) {
+    let root = root(world);
     let rerun = command(root, "second").output().unwrap();
     assert!(rerun.status.success(), "{}", String::from_utf8_lossy(&rerun.stderr));
     let result: Value = serde_json::from_slice(&fs::read(root.join("second")).unwrap()).unwrap();

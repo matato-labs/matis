@@ -1,102 +1,86 @@
 use super::{config::MutationConfig, matching};
 use anyhow::Result;
+use cucumber::{given, then, when};
 use serde_json::{Value, json};
 
-#[test]
-fn rooted_globs_and_character_classes() {
-    for (pattern, path, expected) in [
-        ("src/module/**", "src/module/a/file.py", true),
-        ("src/module/**", "src/module_other/file.py", false),
-        ("src/*.py", "src/a/file.py", false),
-        ("src/*.py", "src/file.py", true),
-        ("src/**/file.py", "src/file.py", true),
-        ("src/**/file.py", "src/a/b/file.py", true),
-        ("src/**/right.py", "src/a/wrong.py", false),
-        ("src/test_?.py", "src/test_a.py", true),
-        ("src/[ab].py", "src/c.py", false),
-        ("[!a-c]", "d", true),
-        ("[!a-c]", "b", false),
-        ("[]]", "]", true),
-        ("[", "[", true),
-        ("*", ".hidden", true),
-    ] {
-        assert_eq!(matching::matches(path, pattern), expected, "{path}: {pattern}");
-    }
+#[given(regex = r"^mutation source glob (\S+)$")]
+fn glob(world: &mut crate::World, pattern: String) {
+    world.put(pattern);
 }
 
-#[test]
-fn targets_validate_strictly_and_retain_order() {
-    let settings = json!({"sources": ["src/**"], "command": ["true"]});
-    for (key, bad) in [
-        ("sources", json!([])),
-        ("sources", json!([""])),
-        ("sources", json!(["../escape/**"])),
-        ("sources", json!(["/absolute/**"])),
-        ("sources", json!(["a\\b"])),
-        ("command", json!([])),
-        ("command", json!([" "])),
-        ("timeoutSeconds", json!(0)),
-        ("timeoutSeconds", json!(true)),
-        ("timeoutSeconds", json!(1.0)),
-        ("cwd", Value::Null),
-        ("extra", json!(1)),
-    ] {
-        let mut input = settings.clone();
-        input[key] = bad;
-        assert!(MutationConfig::from_value(&json!({"targets": {"unit": input}})).is_err(), "{key}");
-    }
-    for name in ["", "all", " unit", "unit ", "a,b"] {
-        assert!(MutationConfig::from_value(&json!({"targets": {name: settings}})).is_err());
-    }
-    let settings = MutationConfig::from_value(&json!({"targets": {"z": settings.clone(), "a": settings}})).unwrap();
+#[when(regex = r"^the mutation target checks (\S+)$")]
+fn matches(world: &mut crate::World, path: String) {
+    world.put(matching::matches(&path, world.get::<String>()));
+}
+
+#[then(regex = r"^the mutation target match is (true|false)$")]
+fn matched(world: &mut crate::World, expected: bool) {
+    assert_eq!(*world.get::<bool>(), expected);
+}
+
+#[when(regex = r"^mutation targets report (\w+) and (\w+)$")]
+fn outcomes(world: &mut crate::World, first: String, second: String) {
+    let mut targets = [first, second].map(|outcome| json!({"outcome": outcome}));
+    let forward = super::runner::combined_outcome(&targets);
+    targets.reverse();
+    world.put([forward, super::runner::combined_outcome(&targets)]);
+}
+
+#[then(regex = r"^the mutation outcome is (\w+) in either order$")]
+fn priority(world: &mut crate::World, expected: String) {
+    assert_eq!(*world.get::<[&str; 2]>(), [expected.as_str(); 2]);
+}
+
+fn target() -> Value {
+    json!({"sources":["src/**"],"command":["true"]})
+}
+
+#[given(regex = r#"^a mutation target named "(.*)"$"#)]
+fn named(world: &mut crate::World, name: String) {
+    world.put(json!({"targets":{name:target()}}));
+}
+
+#[given("mutation targets z and a in that order")]
+fn declared(world: &mut crate::World) {
+    world.put(json!({"targets":{"z":target(),"a":target()}}));
+}
+
+#[given(regex = r"^mutation target unit overrides (\w+) with (.+)$")]
+fn field(world: &mut crate::World, key: String, value: String) -> Result<()> {
+    let mut settings = target();
+    settings[key] = serde_json::from_str(&value)?;
+    world.put(json!({"targets":{"unit":settings}}));
+    Ok(())
+}
+
+#[then("mutation targets stay in declaration order with a 120 second default")]
+fn order(world: &mut crate::World) {
+    let settings = world.get::<Result<MutationConfig>>().as_ref().unwrap();
     assert_eq!(settings.targets.keys().collect::<Vec<_>>(), vec!["z", "a"]);
     assert_eq!(settings.targets["z"].timeout_seconds.as_u64(), Some(120));
-    let huge = serde_json::from_str(
-        r#"{"targets":{"unit":{"sources":["*"],"command":["true"],"timeoutSeconds":999999999999999999999999999999}}}"#,
-    )
-    .unwrap();
-    assert!(MutationConfig::from_value(&huge).is_ok());
 }
 
-#[test]
-fn combined_outcomes_obey_priority_in_either_order() {
-    // Real timeout and process cleanup are covered in runner_process_integration_tests.
-    for (first, second, expected) in [
-        ("survived", "survived", "survived"),
-        ("survived", "error", "error"),
-        ("survived", "timeout", "timeout"),
-        ("timeout", "error", "error"),
-        ("killed", "error", "killed"),
-        ("timeout", "killed", "killed"),
-    ] {
-        let mut targets = [first, second].map(|outcome| json!({"outcome": outcome}));
-        assert_eq!(super::runner::combined_outcome(&targets), expected);
-        targets.reverse();
-        assert_eq!(super::runner::combined_outcome(&targets), expected);
-    }
+#[then("the mutation settings are accepted")]
+fn accepted(world: &mut crate::World) {
+    assert!(world.get::<Result<MutationConfig>>().is_ok());
 }
 
-#[test]
-fn project_config_normalizes_targets_and_reports_nested_fields() -> Result<()> {
+#[when("the mutation project configuration is validated")]
+fn project(world: &mut crate::World) {
     use crate::metrics::config::validate_project_config;
-    let value = validate_project_config(&json!({"mutations": {"targets": {
-        "unit": {"sources": ["src/**"], "command": ["true"]}
-    }}}))?;
+    world.put(validate_project_config(&json!({"mutations":world.get::<Value>()})).map_err(|e| e.to_string()));
+}
+
+#[then("mutation project defaults are the project root and 120 seconds")]
+fn defaults(world: &mut crate::World) {
+    let value = world.get::<Result<Value, String>>().as_ref().unwrap();
     assert_eq!(value["mutations"]["targets"]["unit"]["cwd"], ".");
     assert_eq!(value["mutations"]["targets"]["unit"]["timeoutSeconds"], 120);
-    for (key, bad, expected) in [
-        ("sources", json!([]), "too_short"),
-        ("command", json!([false]), "string_type"),
-        ("timeoutSeconds", json!(true), "int_type"),
-        ("timeoutSeconds", json!(0), "greater_than"),
-        ("extra", json!(1), "extra_forbidden"),
-    ] {
-        let mut target = json!({"sources": ["src/**"], "command": ["true"]});
-        target[key] = bad;
-        let error =
-            validate_project_config(&json!({"mutations": {"targets": {"unit": target}}})).unwrap_err().to_string();
-        assert!(error.contains(&format!("mutations.targets.unit.{key}")));
-        assert!(error.contains(&format!("type={expected}")));
-    }
-    Ok(())
+}
+
+#[then(regex = r"^the mutation project error identifies (\w+) as (\w+)$")]
+fn diagnostic(world: &mut crate::World, key: String, expected: String) {
+    let error = world.get::<Result<Value, String>>().as_ref().unwrap_err();
+    assert!(error.contains(&format!("mutations.targets.unit.{key}")));
+    assert!(error.contains(&format!("type={expected}")));
 }

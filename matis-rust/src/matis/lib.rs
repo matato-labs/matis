@@ -11,3 +11,14 @@ pub mod paths;
 mod persistence;
 pub mod services;
 pub mod syntax;
+
+#[cfg(test)]
+#[path = "../../tests/bdd/world.rs"]
+mod scenarios;
+#[cfg(test)]
+use scenarios::World;
+
+#[cfg(test)]
+fn main() {
+    scenarios::run("tests/features/lib");
+}

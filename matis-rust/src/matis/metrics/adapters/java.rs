@@ -155,78 +155,22 @@ mod tests {
         })
         .unwrap()
     }
+    use cucumber::{given, then, when};
 
-    #[test]
-    fn packages_and_imports_preserve_ambiguous_targets() {
-        let file = parsed("Main.java", "java", "package demo; class Main {}");
-        let target = parsed("Box.java", "java", "package demo; class Box {}");
-        let duplicate = parsed("Other.java", "java", "package demo; class Box {}");
-        let foreign = parsed("Other.kt", "kotlin", "package demo\nclass Box {}");
-        let repository =
-            crate::domain::models::ParsedRepository { files: vec![file.clone(), target, duplicate, foreign] };
-        let syntax = repository
-            .files
-            .iter()
-            .map(|f| (f.source.path.clone(), Syntax::new(f, ResolutionAdapter { language: f.source.language.clone() })))
-            .collect();
-        let modules = Modules::new(&repository, &syntax);
-        assert_eq!(package(&syntax["Main.java"]), "demo");
-        assert_eq!(same_package(&modules, &file, "Box").len(), 2);
-        let bindings = ImportBindings::new(&repository, &syntax, &modules);
-        let request =
-            ImportRequest { file: &file, path: "demo.Box".into(), source: "import demo.Box;".into(), position: None };
-        assert!(import_key(&bindings, &request).is_none());
-        let entries = import_item(&bindings, &request);
-        assert_eq!(entries[0].0, "Box");
-        assert_eq!(entries[0].1.len(), 2);
-        assert!(!entries[0].2);
-    }
-
-    #[test]
-    fn imports_keep_static_and_quoted_path_behavior() {
-        assert_eq!(import_path("import static a.B.run;"), "a.B.run");
-        assert_eq!(import_path("import a.B; // 'preferred'"), "preferred");
-        assert_eq!(import_path(" not an import "), "not an import");
-    }
-
-    #[test]
-    fn directive_words_and_boundaries_match_python_unicode() {
-        let cases = [
-            ("\u{0301}import café.Type;", "café.Type"),
-            ("\u{200c}import pkg.Type;", "pkg.Type"),
-            ("éimport pkg.Type;", "fallback"),
-            ("²import pkg.Type;", "fallback"),
-            ("_import pkg.Type;", "fallback"),
-            ("import cafe\u{0301}.Type;", "cafe"),
-            ("import a\u{200c}.Type;", "a"),
-            ("import a².Type;", "a².Type"),
-            ("ximport import Good;", "Good"),
-        ];
-        for (source, expected) in cases {
-            assert_eq!(import_name(source, "fallback"), expected, "{source}");
-        }
-        assert_eq!(PACKAGE.captures("\u{0301}package café.Type;").unwrap().get(1).unwrap().as_str(), "café.Type");
-        assert!(PACKAGE.captures("épackage ignored;").is_none());
-    }
-
-    #[test]
-    fn receiver_parameters_and_single_lambda_inputs() {
-        let source = b"class A { void f(A this, int x, String... rest) {} void g() { F f = x -> x; } }";
-        let mut parser = tree_sitter::Parser::new();
-        parser.set_language(&tree_sitter_language_pack::get_language("java").unwrap()).unwrap();
-        let tree = parser.parse(source, None).unwrap();
+    #[then("the Java adapter excludes the receiver and counts the single lambda input")]
+    fn inputs(world: &mut crate::World) {
+        let tree = world.get::<tree_sitter::Tree>();
+        let source = world.get::<(String, String)>().1.as_bytes();
         let method = walk(tree.root_node()).find(|n| n.kind() == "method_declaration").unwrap();
         assert_eq!(parameter_count(method, source), Some(2));
         let lambda = walk(tree.root_node()).find(|n| n.kind() == "lambda_expression").unwrap();
         assert_eq!(parameter_count(lambda, source), Some(1));
     }
 
-    #[test]
-    fn constructors_and_references_have_native_targets() {
-        let source = b"class A { void f() { new Box(); F f = Box::run; } }";
-        let mut parser = tree_sitter::Parser::new();
-        parser.set_language(&tree_sitter_language_pack::get_language("java").unwrap()).unwrap();
-        let tree = parser.parse(source, None).unwrap();
+    #[then("the Java adapter resolves the Box constructor and the run reference on Box")]
+    fn targets(world: &mut crate::World) {
+        let tree = world.get::<tree_sitter::Tree>();
+        let source = world.get::<(String, String)>().1.as_bytes();
         let adapter = ResolutionAdapter { language: "java".into() };
         let creation = walk(tree.root_node()).find(|n| n.kind() == "object_creation_expression").unwrap();
         let (callee, receiver) = call_target(&adapter, Some(creation));
@@ -236,5 +180,64 @@ mod tests {
         let (callee, receiver) = call_target(&adapter, Some(reference));
         assert_eq!(callee.unwrap().utf8_text(source).unwrap(), "run");
         assert_eq!(receiver.unwrap().utf8_text(source).unwrap(), "Box");
+    }
+
+    #[when("the adapter determines the Java import path")]
+    fn path(world: &mut crate::World) {
+        let input = world.get::<String>();
+        world.put(import_path(input));
+    }
+
+    #[when("the adapter determines the Java import name")]
+    fn directive(world: &mut crate::World) {
+        let input = world.get::<String>();
+        world.put(import_name(input, "fallback"));
+    }
+
+    #[when("the adapter determines the Java package")]
+    fn package_name(world: &mut crate::World) {
+        let input = world.get::<String>();
+        world.put(PACKAGE.captures(input).map(|m| m[1].to_owned()).unwrap_or_default());
+    }
+
+    #[given("the Java adapter has two Java boxes and one Kotlin box in demo")]
+    fn packages_fixture(world: &mut crate::World) {
+        let file = parsed("Main.java", "java", "package demo; class Main {}");
+        let target = parsed("Box.java", "java", "package demo; class Box {}");
+        let duplicate = parsed("Other.java", "java", "package demo; class Box {}");
+        let foreign = parsed("Other.kt", "kotlin", "package demo\nclass Box {}");
+        let repository = crate::domain::models::ParsedRepository { files: vec![file, target, duplicate, foreign] };
+        world.put(repository);
+    }
+
+    #[when("the Java adapter indexes packages")]
+    fn packages_observe(world: &mut crate::World) {
+        let repository = world.take::<crate::domain::models::ParsedRepository>();
+        let syntax = repository
+            .files
+            .iter()
+            .map(|f| (f.source.path.clone(), Syntax::new(f, ResolutionAdapter { language: f.source.language.clone() })))
+            .collect();
+        let modules = Modules::new(&repository, &syntax);
+        world.put((repository, syntax, modules));
+    }
+
+    #[then("the Java adapter keeps both Java boxes but no unique import key")]
+    fn packages(world: &mut crate::World) {
+        let (repository, syntax, modules) =
+            world
+                .take::<(crate::domain::models::ParsedRepository, std::collections::BTreeMap<String, Syntax>, Modules)>(
+                );
+        let file = &repository.files[0];
+        assert_eq!(package(&syntax["Main.java"]), "demo");
+        assert_eq!(same_package(&modules, file, "Box").len(), 2);
+        let bindings = ImportBindings::new(&repository, &syntax, &modules);
+        let request =
+            ImportRequest { file, path: "demo.Box".into(), source: "import demo.Box;".into(), position: None };
+        assert!(import_key(&bindings, &request).is_none());
+        let entries = import_item(&bindings, &request);
+        assert_eq!(entries[0].0, "Box");
+        assert_eq!(entries[0].1.len(), 2);
+        assert!(!entries[0].2);
     }
 }

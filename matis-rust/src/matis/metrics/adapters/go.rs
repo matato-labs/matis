@@ -185,9 +185,39 @@ mod tests {
         })
         .unwrap()
     }
+    use cucumber::{given, then, when};
 
-    #[test]
-    fn package_lookup_requires_directory_clause_and_language() {
+    #[then("the Go adapter counts three grouped and variadic inputs and two unnamed inputs")]
+    fn inputs(world: &mut crate::World) {
+        let tree = world.get::<tree_sitter::Tree>();
+        let source = world.get::<(String, String)>().1.as_bytes();
+        let counts: Vec<_> = walk(tree.root_node())
+            .filter(|n| n.kind() == "function_declaration")
+            .map(|n| parameter_count(n, source))
+            .collect();
+        assert_eq!(counts, [Some(3), Some(2)]);
+    }
+
+    #[then("the Go adapter treats only the address of Box as a constructor")]
+    fn constructor(world: &mut crate::World) {
+        let tree = world.get::<tree_sitter::Tree>();
+        let source = world.get::<(String, String)>().1.as_bytes();
+        let adapter = ResolutionAdapter { language: "go".into() };
+        let unary: Vec<_> = walk(tree.root_node()).filter(|n| n.kind() == "unary_expression").collect();
+        let (callee, receiver) = call_target(&adapter, Some(unary[0]));
+        assert_eq!(callee.unwrap().utf8_text(source).unwrap(), "Box");
+        assert!(receiver.is_none());
+        assert_eq!(call_target(&adapter, Some(unary[1])), (None, None));
+    }
+
+    #[when("the adapter determines the Go import alias")]
+    fn alias(world: &mut crate::World) {
+        let input = world.get::<String>();
+        world.put(IMPORT_ALIAS.captures(input).map(|m| m[1].to_owned()).unwrap_or_default());
+    }
+
+    #[given("the Go adapter has matching package names across directories and a different package nearby")]
+    fn packages_fixture(world: &mut crate::World) {
         let files = vec![
             parsed("pkg/a.go", "package p\ntype Thing struct {}"),
             parsed("pkg/b.go", "package p\ntype Thing struct {}"),
@@ -195,12 +225,27 @@ mod tests {
             parsed("other/d.go", "package p\ntype Thing struct {}"),
         ];
         let repository = ParsedRepository { files };
+        world.put(repository);
+    }
+
+    #[when("the Go adapter indexes packages")]
+    fn packages_observe(world: &mut crate::World) {
+        let repository = world.take::<crate::domain::models::ParsedRepository>();
         let syntax = repository
             .files
             .iter()
             .map(|f| (f.source.path.clone(), Syntax::new(f, ResolutionAdapter { language: "go".into() })))
             .collect();
         let modules = Modules::new(&repository, &syntax);
+        world.put((repository, syntax, modules));
+    }
+
+    #[then("the Go adapter finds only two local declarations and keeps only the missing named import")]
+    fn packages(world: &mut crate::World) {
+        let (repository, syntax, modules) =
+            world
+                .take::<(crate::domain::models::ParsedRepository, std::collections::BTreeMap<String, Syntax>, Modules)>(
+                );
         let source = &repository.files[0];
         assert_eq!(package_files(&repository, &syntax, source).len(), 2);
         assert_eq!(same_package(&modules, source, "Thing").len(), 2);
@@ -219,10 +264,21 @@ mod tests {
         assert!(import_item(&bindings, &request).is_empty());
     }
 
-    #[test]
-    fn range_assignment_and_declaration_have_different_scopes() {
+    #[given("the Go adapter has a range declaration and a range assignment")]
+    fn ranges_fixture(world: &mut crate::World) {
         let file = parsed("a.go", "package p\nfunc f(xs []int) { for i := range xs {}\nfor i = range xs {} }");
-        let syntax = Syntax::new(&file, ResolutionAdapter { language: "go".into() });
+        world.put(file);
+    }
+
+    #[when("the Go adapter indexes variable scopes")]
+    fn ranges_observe(world: &mut crate::World) {
+        let file = world.take::<ParsedFile>();
+        world.put(Syntax::new(&file, ResolutionAdapter { language: "go".into() }));
+    }
+
+    #[then("the Go adapter confines the declaration to the loop but assigns in the block")]
+    fn ranges(world: &mut crate::World) {
+        let syntax = world.take::<Syntax>();
         let ranges: Vec<_> = syntax.nodes().into_iter().filter(|n| n.kind() == "range_clause").collect();
         let first = ranges[0];
         let second = ranges[1];
@@ -230,47 +286,5 @@ mod tests {
         let (_, assigned) = binding(&syntax.adapter, &syntax, (second, syntax.scope(second)));
         assert_eq!(declared.kind(), "for_statement");
         assert_eq!(assigned.kind(), "block");
-    }
-
-    #[test]
-    fn grouped_unnamed_and_variadic_parameters_count_inputs() {
-        let source = b"package p\nfunc f(a, b int, rest ...string) {}\nfunc g(int, string) {}";
-        let mut parser = tree_sitter::Parser::new();
-        parser.set_language(&tree_sitter_language_pack::get_language("go").unwrap()).unwrap();
-        let tree = parser.parse(source, None).unwrap();
-        let counts: Vec<_> = walk(tree.root_node())
-            .filter(|n| n.kind() == "function_declaration")
-            .map(|n| parameter_count(n, source))
-            .collect();
-        assert_eq!(counts, [Some(3), Some(2)]);
-    }
-
-    #[test]
-    fn import_alias_continuations_match_python_unicode() {
-        let cases = [
-            ("aé \"pkg\"", Some("aé")),
-            ("a² \"pkg\"", Some("a²")),
-            ("$_ \"pkg\"", Some("$_")),
-            ("a\u{0301} \"pkg\"", None),
-            ("a\u{200c} \"pkg\"", None),
-            ("é \"pkg\"", None),
-        ];
-        for (source, expected) in cases {
-            assert_eq!(IMPORT_ALIAS.captures(source).and_then(|m| m.get(1)).map(|m| m.as_str()), expected, "{source}");
-        }
-    }
-
-    #[test]
-    fn unary_constructor_targets_require_address_of_literal() {
-        let source = b"package p\nfunc f() { _ = &Box{}; _ = *x; _ = Box{} }";
-        let mut parser = tree_sitter::Parser::new();
-        parser.set_language(&tree_sitter_language_pack::get_language("go").unwrap()).unwrap();
-        let tree = parser.parse(source, None).unwrap();
-        let adapter = ResolutionAdapter { language: "go".into() };
-        let unary: Vec<_> = walk(tree.root_node()).filter(|n| n.kind() == "unary_expression").collect();
-        let (callee, receiver) = call_target(&adapter, Some(unary[0]));
-        assert_eq!(callee.unwrap().utf8_text(source).unwrap(), "Box");
-        assert!(receiver.is_none());
-        assert_eq!(call_target(&adapter, Some(unary[1])), (None, None));
     }
 }

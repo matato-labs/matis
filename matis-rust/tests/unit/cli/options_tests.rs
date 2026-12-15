@@ -11,80 +11,85 @@ fn options(command: &str, args: &[&str]) -> Result<Options, clap::Error> {
     Ok(Options::from_matches(command, selected))
 }
 
-#[test]
-fn folder_aliases_attached_values_and_literal_arguments() {
-    for option in ["-f", "--f", "--folder"] {
-        assert_eq!(options("index", &[option, "folder"]).unwrap().get("--folder", "."), "folder");
-        assert!(options("index", &[option]).is_err());
-    }
-    assert_eq!(options("index", &["-ffolder"]).unwrap().get("--folder", "."), "folder");
-    assert_eq!(options("graph show", &["--", "--help"]).unwrap().positional, vec!["--help"]);
-    let attached = options("report", &["-f/tmp/project", "--format=json"]).unwrap();
-    assert_eq!(attached.get("--folder", "."), "/tmp/project");
-    assert_eq!(attached.get("--format", "markdown"), "json");
+use cucumber::{then, when};
+type Parsed = Result<Options, clap::Error>;
+
+pub(super) fn unescape(value: &str) -> String {
+    value
+        .replace("[space]", " ")
+        .replace("[U+0085]", "\u{85}")
+        .replace("[U+00A0]", "\u{a0}")
+        .replace("[U+001C]", "\u{1c}")
+        .replace("[U+001F]", "\u{1f}")
+        .replace("[tab]", "\t")
+        .replace("[newline]", "\n")
+        .replace("[100 nines]", &"9".repeat(100))
 }
-#[test]
-fn help_tokens_used_as_values_do_not_request_help() {
-    assert_eq!(options("report", &["--folder", "--help"]).unwrap().get("--folder", "."), "--help");
-    assert_eq!(options("report", &["--format", "--help"]).err().unwrap().kind(), clap::error::ErrorKind::InvalidValue);
-    assert_eq!(options("graph find", &["--", "--help"]).unwrap().positional, vec!["--help"]);
-    assert_eq!(options("graph find", &["--help"]).err().unwrap().kind(), clap::error::ErrorKind::DisplayHelp);
+#[when(regex = r"^CLI parses options for '([^']+)' with '(.*)'$")]
+fn parse(world: &mut crate::World, command: String, args: String) {
+    world.put(options(&command, &args.split_whitespace().collect::<Vec<_>>()));
 }
-#[test]
-fn positionals_flags_defaults_and_repeated_values_reach_handlers() {
-    let path = options("graph path", &["from", "to", "--direction", "both"]).unwrap();
-    assert_eq!(path.positional, ["from", "to"]);
-    assert_eq!(path.get("--max-depth", ""), "6");
-    assert_eq!(path.get("--direction", ""), "both");
-    let source = options("graph source", &["one", "two", "--format", "text"]).unwrap();
-    assert_eq!(source.positional, ["one", "two"]);
-    assert_eq!(source.get("--format", ""), "text");
-    let report = options("report", &["--save", "--folder", "one", "--folder", "two"]).unwrap();
-    assert!(report.has("--save"));
-    assert_eq!(report.get("--folder", ""), "two");
-    assert!(!options("report", &[]).unwrap().has("--save"));
+fn parsed(world: &crate::World) -> &Options {
+    world.get::<Parsed>().as_ref().unwrap()
 }
-#[test]
-fn graph_numeric_bounds_and_choice_errors() {
-    let parsed = options("graph find", &["brew", "--limit", "many"]).unwrap();
+#[then(regex = r"^CLI passes option (\S+) as (.+)$")]
+fn value(world: &mut crate::World, name: String, expected: String) {
+    assert_eq!(parsed(world).get(&name, ""), expected);
+}
+#[then(regex = r"^CLI passes positional arguments (.+)$")]
+fn positional(world: &mut crate::World, expected: String) {
+    assert_eq!(parsed(world).positional, expected.split_whitespace().collect::<Vec<_>>());
+}
+#[then(regex = r"^CLI report saving is (enabled|disabled)$")]
+fn saving(world: &mut crate::World, state: String) {
+    assert_eq!(parsed(world).has("--save"), state == "enabled");
+}
+#[then("CLI rejects these options")]
+fn rejects(world: &mut crate::World) {
+    assert!(world.get::<Parsed>().is_err());
+}
+#[then(regex = r"^CLI option parsing stops with (InvalidValue|DisplayHelp)$")]
+fn stops(world: &mut crate::World, reason: String) {
+    let error = world.get::<Parsed>().as_ref().err().unwrap();
+    assert_eq!(format!("{:?}", error.kind()), reason);
+}
+#[when(regex = r"^CLI reads the find limit '(.*)'$")]
+fn limit(world: &mut crate::World, text: String) {
+    let parsed = options("graph find", &["brew", "--limit", &unescape(&text)]).unwrap();
+    world.put(parsed.number("--limit", 10, (1, 100)).map_err(|e| e.to_string()));
+}
+#[then(regex = r"^CLI reads a limit of (\d+)$")]
+fn number(world: &mut crate::World, n: usize) {
+    assert_eq!(world.get::<Result<usize, String>>(), &Ok(n));
+}
+#[then(regex = r"^CLI reports a limit error: (.+)$")]
+fn invalid(world: &mut crate::World, reason: String) {
     assert_eq!(
-        parsed.number("--limit", 10, (1, 100)).unwrap_err().to_string(),
-        "Invalid value for '--limit': 'many' is not a valid integer range."
+        world.get::<Result<usize, String>>(),
+        &Err(format!("Invalid value for '--limit': {}", unescape(&reason)))
     );
-    assert!(options("graph source", &["brew", "--format", "JSON"]).is_err());
 }
-#[test]
-fn numeric_options_accept_python_decimal_forms() {
-    for (text, expected) in [(" 1_0 ", 10), ("\t+10\n", 10), ("１００", 100), ("٢", 2), ("𝟡", 9), ("१_०", 10)]
-    {
-        let parsed = options("graph find", &["brew", "--limit", text]).unwrap();
-        assert_eq!(parsed.number("--limit", 10, (1, 100)).unwrap(), expected);
-    }
-}
-#[test]
-fn range_errors_show_canonical_numbers_without_machine_overflow() {
-    for (text, number) in
-        [(" -０_１０ ".to_owned(), "-10".to_owned()), (format!("+00{}", "9".repeat(100)), "9".repeat(100))]
-    {
-        let parsed = options("graph find", &["brew", "--limit", &text]).unwrap();
-        assert_eq!(
-            parsed.number("--limit", 10, (1, 100)).unwrap_err().to_string(),
-            format!("Invalid value for '--limit': {number} is not in the range 1<=x<=100.")
-        );
-    }
+#[when("CLI reads a 500-digit source start line")]
+fn start(world: &mut crate::World) {
     let huge = "1234567890".repeat(50);
-    assert_eq!(
-        options("graph source", &["brew", "--start-line", &huge])
-            .unwrap()
-            .integer("--start-line", 1, 1)
-            .unwrap()
-            .to_string(),
-        huge
-    );
+    let line =
+        options("graph source", &["brew", "--start-line", &huge]).unwrap().integer("--start-line", 1, 1).unwrap();
+    world.put((huge, line.to_string()));
 }
-#[test]
-fn compact_json_uses_python_spaces_without_changing_strings() {
+#[then("CLI retains every source line digit")]
+fn exact(world: &mut crate::World) {
+    let (expected, actual) = world.get::<(String, String)>();
+    assert_eq!(expected, actual);
+}
+#[when("CLI serializes compact JSON with quoted punctuation and Unicode")]
+fn dump(world: &mut crate::World) {
     let value = json!({"quoted": "\"a,b:c\\\"", "values": [1, true, null, "café"]});
-    assert_eq!(serde_json::from_str::<serde_json::Value>(&json_dump(&value)).unwrap(), value);
-    assert!(json_dump(&value).contains("[1, true, null, \"café\"]"));
+    world.put(json_dump(&value));
+    world.put(value);
+}
+#[then("CLI preserves strings and spaces array separators")]
+fn unchanged(world: &mut crate::World) {
+    let dump = world.get::<String>();
+    assert_eq!(&serde_json::from_str::<serde_json::Value>(dump).unwrap(), world.get::<serde_json::Value>());
+    assert!(dump.contains("[1, true, null, \"café\"]"));
 }

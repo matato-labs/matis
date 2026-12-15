@@ -241,38 +241,26 @@ impl Default for MetricAdapter {
 mod tests {
     use super::*;
     use crate::syntax::walk;
+    use cucumber::{given, then, when};
 
-    #[test]
-    fn parameter_dispatch_preserves_dedicated_aliases_and_unknowns() {
-        let cases = [
-            ("java", "class A { void f(int x) {} }", "method_declaration"),
-            ("kotlin", "fun f(x: Int) {}", "function_declaration"),
-            ("go", "package p\nfunc f(x int) {}", "function_declaration"),
-            ("python", "def f(x): pass", "function_definition"),
-            ("rust", "fn f(x: i32) {}", "function_item"),
-            ("elixir", "def f(x), do: x", "call"),
-            ("javascript", "function f(x) {}", "function_declaration"),
-            ("jsx", "function f(x) {}", "function_declaration"),
-            ("typescript", "function f(x: number) {}", "function_declaration"),
-            ("tsx", "function f(x: number) {}", "function_declaration"),
-        ];
-        for (language, source, kind) in cases {
-            let grammar = if language == "jsx" { "javascript" } else { language };
-            let mut parser = tree_sitter::Parser::new();
-            parser.set_language(&tree_sitter_language_pack::get_language(grammar).unwrap()).unwrap();
-            let tree = parser.parse(source, None).unwrap();
-            let node = walk(tree.root_node()).find(|n| n.kind() == kind).unwrap();
-            assert_eq!(MetricAdapter::new(language).parameter_count(node, source.as_bytes()), Some(1), "{language}");
-            assert_eq!(MetricAdapter::new("lua").parameter_count(node, source.as_bytes()), None);
-        }
+    #[given(expr = "the metric adapter receives {word} source")]
+    fn source(world: &mut crate::World, language: String, step: &cucumber::gherkin::Step) {
+        world.put((language, step.docstring.as_ref().unwrap().trim_matches('\n').to_owned()));
     }
 
-    #[test]
-    fn merged_default_and_dedicated_policies_differ() {
-        let source = b"fn f(x: i32) { match x { _ => (), 1 => () } }";
+    #[when("the metric adapter parses the source")]
+    fn parse(world: &mut crate::World) {
+        let (language, source) = world.get::<(String, String)>();
+        let grammar = if language == "jsx" { "javascript" } else { language.as_str() };
         let mut parser = tree_sitter::Parser::new();
-        parser.set_language(&tree_sitter_language_pack::get_language("rust").unwrap()).unwrap();
-        let tree = parser.parse(source, None).unwrap();
+        parser.set_language(&tree_sitter_language_pack::get_language(grammar).unwrap()).unwrap();
+        world.put(parser.parse(source.as_bytes(), None).unwrap());
+    }
+
+    #[then("only the dedicated Java policy counts the wildcard match arm")]
+    fn wildcard(world: &mut crate::World) {
+        let tree = world.get::<tree_sitter::Tree>();
+        let source = world.get::<(String, String)>().1.as_bytes();
         let arm = walk(tree.root_node()).find(|n| n.kind() == "match_arm").unwrap();
         assert!(!MetricPolicy::new("c").decision(arm, source));
         assert!(MetricPolicy::new("java").decision(arm, source));
@@ -282,33 +270,58 @@ mod tests {
         };
     }
 
-    #[test]
-    fn merged_defaults_include_elixir_and_kotlin_hooks() {
-        let source = b"defmodule Demo do\n def f(x), do: if(x, do: 1, else: 0)\nend";
-        let mut parser = tree_sitter::Parser::new();
-        parser.set_language(&tree_sitter_language_pack::get_language("elixir").unwrap()).unwrap();
-        let tree = parser.parse(source, None).unwrap();
+    #[then("the Java adapter counts the explicit case and logical operator but not default")]
+    fn switch(world: &mut crate::World) {
+        let tree = world.get::<tree_sitter::Tree>();
+        let source = world.get::<(String, String)>().1.as_bytes();
+        let policy = MetricPolicy::new("java");
+        let labels: Vec<_> = walk(tree.root_node()).filter(|n| n.kind() == "switch_label").collect();
+        assert_eq!(labels.iter().map(|n| policy.decision(*n, source)).collect::<Vec<_>>(), [true, false]);
+        assert_eq!(walk(tree.root_node()).filter(|n| policy.logical(*n)).count(), 1);
+    }
+
+    #[then("the fallback adapter recognizes two Elixir scopes and one decision")]
+    fn elixir_hooks(world: &mut crate::World) {
+        let tree = world.get::<tree_sitter::Tree>();
+        let source = world.get::<(String, String)>().1.as_bytes();
         let policy = MetricPolicy::new("lua");
         assert_eq!(walk(tree.root_node()).filter(|n| policy.scope(*n, source)).count(), 2);
         assert_eq!(walk(tree.root_node()).filter(|n| policy.decision(*n, source)).count(), 1);
-        let source = b"fun f(x: Int) { if (x > 0) {} else if (x < 0) {} }";
-        parser.set_language(&tree_sitter_language_pack::get_language("kotlin").unwrap()).unwrap();
-        let tree = parser.parse(source, None).unwrap();
+    }
+
+    #[then("the fallback adapter recognizes the Kotlin function body and one alternative")]
+    fn kotlin_hooks(world: &mut crate::World) {
+        let tree = world.get::<tree_sitter::Tree>();
+        let policy = MetricPolicy::new("lua");
         let root = walk(tree.root_node()).find(|n| n.kind() == "function_declaration").unwrap();
         assert_eq!(policy.body(root).kind(), "function_body");
         assert_eq!(walk(tree.root_node()).filter(|n| policy.alternative(*n)).count(), 1);
     }
 
-    #[test]
-    fn common_decisions_exclude_default_and_detect_logic() {
-        let source =
-            b"class A { void f(int x) { switch(x) { case 1: break; default: break; } if (x > 0 && x < 3) {} } }";
-        let mut parser = tree_sitter::Parser::new();
-        parser.set_language(&tree_sitter_language_pack::get_language("java").unwrap()).unwrap();
-        let tree = parser.parse(source, None).unwrap();
-        let policy = MetricPolicy::new("java");
-        let labels: Vec<_> = walk(tree.root_node()).filter(|n| n.kind() == "switch_label").collect();
-        assert_eq!(labels.iter().map(|n| policy.decision(*n, source)).collect::<Vec<_>>(), [true, false]);
-        assert_eq!(walk(tree.root_node()).filter(|n| policy.logical(*n)).count(), 1);
+    #[given(regex = r"^the adapter examines `(.*)`$")]
+    fn directive(world: &mut crate::World, input: String) {
+        world.put(
+            input
+                .replace("[space]", " ")
+                .replace("[U+0301]", "\u{301}")
+                .replace("[U+200C]", "\u{200c}")
+                .replace("[U+001C]", "\u{1c}")
+                .replace("[U+001F]", "\u{1f}"),
+        );
+    }
+
+    #[then(regex = r"^the adapter reports `(.*)`$")]
+    fn result(world: &mut crate::World, expected: String) {
+        let actual = world.get::<String>();
+        assert_eq!(if actual.is_empty() { "none" } else { actual.as_str() }, expected);
+    }
+
+    #[then(expr = "the {word} metric adapter counts one input for {word} but Lua has no count")]
+    fn dispatch(world: &mut crate::World, language: String, kind: String) {
+        let tree = world.get::<tree_sitter::Tree>();
+        let source = &world.get::<(String, String)>().1;
+        let node = walk(tree.root_node()).find(|n| n.kind() == kind).unwrap();
+        assert_eq!(MetricAdapter::new(&language).parameter_count(node, source.as_bytes()), Some(1));
+        assert_eq!(MetricAdapter::new("lua").parameter_count(node, source.as_bytes()), None);
     }
 }

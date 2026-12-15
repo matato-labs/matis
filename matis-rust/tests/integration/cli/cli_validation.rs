@@ -1,46 +1,51 @@
-//! Native clap validation and runtime error regressions through the executable.
-use crate::support::cli as cli_support;
-use cli_support::invoke;
-use std::process::Command;
-fn usage_error(args: &[&str], marker: &str) {
-    let output = invoke(args);
-    assert_eq!(output.status.code(), Some(2), "{args:?}: {output:?}");
+use crate::support::cli::invoke;
+use cucumber::{given, then, when};
+use std::{
+    path::PathBuf,
+    process::{Command, Output},
+};
+
+#[when(regex = r"^CLI executes (matis.*)$")]
+fn execute(world: &mut crate::World, command: String) {
+    let args = command.split_whitespace().skip(1).map(|arg| arg.replace("[newline]", "\n")).collect::<Vec<_>>();
+    world.put(invoke(&args.iter().map(String::as_str).collect::<Vec<_>>()));
+}
+#[then(regex = r"^CLI exits with usage status and suggests help for (.+)$")]
+fn usage(world: &mut crate::World, marker: String) {
+    let output = world.get::<Output>();
+    assert_eq!(output.status.code(), Some(2), "{output:?}");
     assert!(output.stdout.is_empty());
-    let stderr = String::from_utf8(output.stderr).unwrap();
-    assert!(stderr.contains(marker), "{args:?}: {stderr}");
-    assert!(stderr.contains("--help"), "{args:?}: {stderr}");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains(&marker) && stderr.contains("--help"), "{stderr}");
+}
+#[then("CLI exits with usage status and only standard error")]
+fn rejected(world: &mut crate::World) {
+    let output = world.get::<Output>();
+    assert_eq!(output.status.code(), Some(2), "{output:?}");
+    assert!(output.stdout.is_empty());
+    assert!(!output.stderr.is_empty());
 }
 
-#[test]
-fn schema_and_handler_errors_render_usage_through_the_binary() {
-    // Full option matrices run in schema_tests and graph_options_tests without subprocesses.
-    usage_error(&["graph", "find", "brew", "--limit", "bad", "--bogus"], "error:");
-    usage_error(&["graph", "context", "brew", "--depth", "2", "--depth=-1"], "-1 is not in the range");
-}
-
-#[test]
-fn help_bypasses_numeric_validation() {
-    let output = invoke(&["graph", "find", "--limit", "0", "--help"]);
-    assert!(output.status.success());
-    assert!(output.stderr.is_empty());
-    assert!(String::from_utf8(output.stdout).unwrap().contains("Usage: matis graph find"));
-}
-
-#[test]
-fn quoted_and_control_values_fail_safely() {
-    usage_error(&["report", "--format", "a\nb"], "--format");
-    usage_error(&["graph", "find", "brew", "--limit", "a'b"], "--limit");
-}
-
-#[test]
-fn missing_database_has_sqlalchemy_style_connection_error_without_creating_files() {
+#[given("CLI graph database is under an absent directory")]
+fn missing(world: &mut crate::World) {
     let root = tempfile::tempdir().unwrap();
-    let database = root.path().join("absent").join("graph.sqlite");
+    world.put(root.path().join("absent").join("graph.sqlite"));
+    world.put(root);
+}
+#[when("CLI reads the graph overview")]
+fn overview(world: &mut crate::World) {
+    let database = world.get::<PathBuf>();
     let output = Command::new(env!("CARGO_BIN_EXE_matis"))
-        .env("DATABASE_PATH", &database)
+        .env("DATABASE_PATH", database)
         .args(["graph", "overview"])
         .output()
         .unwrap();
+    world.put(output);
+}
+#[then("CLI reports a database connection failure without creating the directory")]
+fn connection(world: &mut crate::World) {
+    let database = world.get::<PathBuf>();
+    let output = world.get::<Output>();
     assert_eq!(output.status.code(), Some(1));
     assert!(output.stdout.is_empty());
     assert_eq!(
@@ -52,12 +57,24 @@ fn missing_database_has_sqlalchemy_style_connection_error_without_creating_files
     assert!(!database.parent().unwrap().exists());
 }
 
-#[test]
-fn config_read_failure_includes_config_path() {
+#[given("CLI project path names a regular file")]
+fn regular(world: &mut crate::World) {
     let root = tempfile::tempdir().unwrap();
     let file = root.path().join("README.md");
     std::fs::write(&file, "not a directory").unwrap();
+    world.put(root);
+    world.put(file);
+}
+#[when("CLI checks that file as a project")]
+fn check(world: &mut crate::World) {
+    let file = world.get::<PathBuf>();
     let output = invoke(&["check", "-f", file.to_str().unwrap()]);
+    world.put(output);
+}
+#[then("CLI identifies the unreadable configuration path")]
+fn unreadable(world: &mut crate::World) {
+    let output = world.take::<Output>();
+    let file = world.get::<PathBuf>();
     assert_eq!(output.status.code(), Some(1));
     assert!(output.stdout.is_empty());
     assert!(String::from_utf8(output.stderr).unwrap().contains(file.join("matis.json").to_str().unwrap()));

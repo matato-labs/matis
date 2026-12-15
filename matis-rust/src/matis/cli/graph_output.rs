@@ -36,10 +36,22 @@ fn project(fields: serde_json::Map<String, Value>) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[test]
-    fn projects_unresolved_identity_without_changing_keys() {
+    struct Projection(serde_json::Value);
+    use cucumber::{given, then, when};
+    #[given("CLI graph data contains an external node x")]
+    fn external(world: &mut crate::World) {
         let original = json!({"nodes": [{"stableKey": "external:x", "level": "external", "qualifiedName": "external:x"}], "level": "external"});
-        let result = graph_output(&original);
+        world.put(original);
+    }
+    #[when("CLI projects the graph for display")]
+    fn project(world: &mut crate::World) {
+        let result = graph_output(world.get());
+        world.put(Projection(result));
+    }
+    #[then("CLI labels x unresolved without changing its key or the input")]
+    fn unchanged(world: &mut crate::World) {
+        let original = world.get::<serde_json::Value>();
+        let result = &world.get::<Projection>().0;
         assert_eq!(result["nodes"][0]["stableKey"], "external:x");
         assert_eq!(result["nodes"][0]["qualifiedName"], "unresolved:x");
         assert_eq!(result["nodes"][0]["external"], false);

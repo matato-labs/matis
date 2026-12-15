@@ -141,12 +141,12 @@ pub fn bound_self(syntax: &Syntax, mut node: Option<Node<'_>>) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[test]
-    fn imported_aliases_preserve_order() {
-        let source = b"from typing import overload as ov, Any\n";
-        let mut parser = tree_sitter::Parser::new();
-        parser.set_language(&tree_sitter_language_pack::get_language("python").unwrap()).unwrap();
-        let tree = parser.parse(source, None).unwrap();
+    use cucumber::then;
+
+    #[then("the Python adapter retains both imports in order with only overload aliased")]
+    fn aliases(world: &mut crate::World) {
+        let tree = world.get::<tree_sitter::Tree>();
+        let source = world.get::<(String, String)>().1.as_bytes();
         assert_eq!(
             import_names(tree.root_node().named_child(0).unwrap(), source),
             vec![("overload".into(), "ov".into()), ("Any".into(), "".into())]

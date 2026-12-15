@@ -269,94 +269,103 @@ mod policy_tests;
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[test]
-    fn catalog_only_supports_dedicated_languages() -> Result<()> {
-        let files = [
-            ("file.py", "python"),
-            ("file.js", "javascript"),
-            ("file.jsx", "javascript"),
-            ("file.ts", "typescript"),
-            ("file.tsx", "tsx"),
-            ("file.java", "java"),
-            ("file.kt", "kotlin"),
-            ("file.go", "go"),
-            ("file.rs", "rust"),
-            ("file.ex", "elixir"),
-        ];
-        assert_eq!(supported_languages().len(), files.len());
-        assert!(is_supported_language("jsx"));
-        let temp = tempfile::tempdir()?;
-        for (path, language) in files {
-            assert!(is_supported_language(language));
-            assert_eq!(detect_language(Path::new(path)).as_deref(), Some(language));
-            fs::write(temp.path().join(path), "")?;
-        }
-        for path in [
-            "file.c",
-            "file.cpp",
-            "file.cs",
-            "file.php",
-            "file.rb",
-            "file.lua",
-            "file.json",
-            "file.csv",
-            ".gitignore",
-            "Makefile",
-        ] {
-            assert_eq!(detect_language(Path::new(path)), None);
-            fs::write(temp.path().join(path), "")?;
-        }
-        assert_eq!(discover_files(temp.path())?.len(), files.len());
-        for language in ["c", "cpp", "csharp", "php", "phpdoc", "ruby", "rbs", "lua", "json", "csv", "ziggy_schema"] {
-            assert!(require_supported_language(language).is_err());
+    use cucumber::{gherkin::Step, given, then, when};
+
+    use tempfile::TempDir;
+    #[given("an empty source discovery root")]
+    fn empty(world: &mut crate::World) -> Result<()> {
+        world.put(tempfile::tempdir()?);
+        Ok(())
+    }
+
+    #[given(regex = r"^source discovery has files (.+)$")]
+    fn files(world: &mut crate::World, names: String) -> Result<()> {
+        let root = world.get::<TempDir>().path();
+        for name in names.split_whitespace() {
+            let path = root.join(name);
+            fs::create_dir_all(path.parent().unwrap())?;
+            fs::write(path, "run()")?;
         }
         Ok(())
     }
-    #[test]
-    fn validation_resolves_missing_parent_segments() -> Result<()> {
-        let temp = tempfile::tempdir()?;
-        assert_eq!(validate_repository(&temp.path().join("missing/.."))?, temp.path());
-        assert!(validate_repository(&temp.path().join("missing")).is_err());
+
+    #[given(regex = r"^source discovery rules in (\S+) are (.+)$")]
+    fn set_rules(world: &mut crate::World, path: String, rules: String) -> Result<()> {
+        fs::write(world.get::<TempDir>().path().join(path), rules.replace(' ', "\n") + "\n")?;
         Ok(())
     }
-    #[cfg(unix)]
-    #[test]
-    fn symlinks_keep_internal_spelling_but_cannot_escape_root() -> Result<()> {
+
+    #[given("source discovery has internal, escaping, cyclic and dangling aliases")]
+    fn aliases(world: &mut crate::World) -> Result<()> {
         use std::os::unix::fs::symlink;
-        let temp = tempfile::tempdir()?;
+        let root = world.get::<TempDir>().path();
         let outside = tempfile::tempdir()?;
-        fs::write(temp.path().join("main.py"), "run()")?;
         fs::write(outside.path().join("outside.py"), "hidden()")?;
-        symlink(temp.path().join("main.py"), temp.path().join("alias.py"))?;
-        symlink(outside.path().join("outside.py"), temp.path().join("outside.py"))?;
-        symlink(temp.path(), temp.path().join("cycle"))?;
-        symlink("loop.py", temp.path().join("loop.py"))?;
-        symlink("missing.py", temp.path().join("dangling.py"))?;
-        let files = discover_files(temp.path())?;
-        assert_eq!(files.iter().map(|f| f.path.as_str()).collect::<Vec<_>>(), ["alias.py", "main.py"]);
+        symlink(root.join("main.py"), root.join("alias.py"))?;
+        symlink(outside.path().join("outside.py"), root.join("outside.py"))?;
+        symlink(root, root.join("cycle"))?;
+        symlink("loop.py", root.join("loop.py"))?;
+        symlink("missing.py", root.join("dangling.py"))?;
+        world.put(Box::new(outside));
         Ok(())
     }
-    #[test]
-    fn character_class_double_hyphens_are_not_set_subtraction() -> Result<()> {
-        let temp = tempfile::tempdir()?;
-        fs::write(temp.path().join(".gitignore"), "[a-z--x].py\n")?;
-        fs::write(temp.path().join("x.py"), "run()")?;
-        assert!(discover_files(temp.path())?.is_empty());
+
+    #[when("source discovery scans the root")]
+    fn scan(world: &mut crate::World) -> Result<()> {
+        world.put(discover_files(world.get::<TempDir>().path())?);
         Ok(())
     }
-    #[test]
-    fn nested_ignore_and_default_directory_modes() -> Result<()> {
-        let temp = tempfile::tempdir()?;
-        let root = temp.path();
-        fs::create_dir(root.join("node_modules"))?;
-        fs::write(root.join("node_modules/a.py"), "run()")?;
-        fs::write(root.join("main.py"), "run()")?;
-        assert_eq!(discover_files(root)?.len(), 1);
-        fs::write(root.join(".gitignore"), "*.py\n!main.py\n")?;
-        fs::write(root.join("node_modules/.gitignore"), "!a.py\n")?;
-        assert_eq!(discover_files(root)?.iter().filter(|f| f.language == "python").count(), 2);
-        fs::write(root.join(".matisignore"), "node_modules/\n")?;
-        assert_eq!(discover_files(root)?.iter().filter(|f| f.language == "python").count(), 1);
-        Ok(())
+
+    #[then(regex = r"^source discovery finds Python paths (.+)$")]
+    fn paths(world: &mut crate::World, expected: String) {
+        let files = world.get::<Vec<SourceFile>>();
+        assert!(files.iter().all(|f| f.language == "python"));
+        assert_eq!(
+            files.iter().map(|f| f.path.as_str()).collect::<Vec<_>>(),
+            expected.split_whitespace().filter(|s| *s != "none").collect::<Vec<_>>()
+        );
+    }
+
+    #[then("source discovery recognizes only these dedicated grammars")]
+    fn catalog(world: &mut crate::World, step: &Step) {
+        let rows = &step.table.as_ref().unwrap().rows[1..];
+        assert_eq!(supported_languages().len(), rows.len());
+        assert!(is_supported_language("jsx"));
+        let files = world.get::<Vec<SourceFile>>();
+        assert_eq!(files.len(), rows.len());
+        for row in rows {
+            assert!(is_supported_language(&row[1]));
+            assert_eq!(detect_language(Path::new(&row[0])).as_ref(), Some(&row[1]));
+            assert!(files.iter().any(|f| f.path == row[0] && f.language == row[1]));
+        }
+    }
+
+    #[then(regex = r"^source discovery cannot classify (.+)$")]
+    fn unknown(_world: &mut crate::World, names: String) {
+        for name in names.split_whitespace() {
+            assert_eq!(detect_language(Path::new(name)), None);
+        }
+    }
+
+    #[then(regex = r"^source discovery rejects grammars (.+)$")]
+    fn unsupported(_world: &mut crate::World, names: String) {
+        for name in names.split_whitespace() {
+            assert!(require_supported_language(name).is_err());
+        }
+    }
+
+    #[when(regex = r"^source discovery validates (.+)$")]
+    fn validate(world: &mut crate::World, path: String) {
+        world.put(validate_repository(&world.get::<TempDir>().path().join(path)));
+    }
+
+    #[then("source discovery resolves the original root")]
+    fn resolved(world: &mut crate::World) {
+        assert_eq!(world.get::<Result<PathBuf>>().as_ref().unwrap(), world.get::<TempDir>().path());
+    }
+
+    #[then("source discovery rejects the missing root")]
+    fn missing(world: &mut crate::World) {
+        assert!(world.get::<Result<PathBuf>>().is_err());
     }
 }

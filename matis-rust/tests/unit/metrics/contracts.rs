@@ -1,3 +1,8 @@
+use crate::World;
+use cucumber::{given, then, when};
+use matis::domain::models::Complexity;
+#[path = "limits.rs"]
+mod limits;
 use matis::{
     domain::models::{ParsedFile, ParsedRepository, SourceFile, Symbol},
     metrics::{
@@ -73,14 +78,29 @@ fn parse(language: &str, source: &[u8]) -> tree_sitter::Tree {
     parser.parse(source, None).unwrap()
 }
 
-#[test]
-fn empty_artifact_has_root_hierarchy_and_exact_counts() {
-    let artifact = build_artifact(
-        Path::new("/repo"),
-        &ParsedRepository::default(),
-        ResolvedGraph { connections: vec![], external_nodes: vec![] },
-    )
-    .unwrap();
+fn config_without_limits() -> Value {
+    let mut config = default_config();
+    for limit in matis::metrics::config::LIMITS {
+        config[limit] = Value::Null;
+    }
+    config
+}
+
+#[given("an empty metrics repository")]
+fn empty(world: &mut World) {
+    world.put((ParsedRepository::default(), Vec::<Connection>::new()));
+}
+
+#[when("metrics builds the repository artifact")]
+fn artifact(world: &mut World) {
+    let (repo, connections) = world.take::<(ParsedRepository, Vec<Connection>)>();
+    world
+        .put(build_artifact(Path::new("/repo"), &repo, ResolvedGraph { connections, external_nodes: vec![] }).unwrap());
+}
+
+#[then("the metrics artifact has only the repository and an isolated root module")]
+fn root(world: &mut World) {
+    let artifact = world.get::<Value>();
     assert_eq!(
         artifact["stats"],
         json!({"files": 0, "symbols": 0, "modules": 1, "types": 0,
@@ -93,19 +113,19 @@ fn empty_artifact_has_root_hierarchy_and_exact_counts() {
     );
     assert_eq!(artifact["circularDependencies"], json!({"version": 1, "groups": []}));
     assert!(artifact["repository"]["indexedAt"].as_str().unwrap().ends_with("+00:00"));
-    validate_artifact(&artifact).unwrap();
+    validate_artifact(artifact).unwrap();
 }
 
-#[test]
-fn file_lines_and_deterministic_module_order() {
+#[given("metrics files in z/q, a and the root with two lines each")]
+fn unordered(world: &mut World) {
     let files =
         ["z/q/a.py", "a/b.py", "z/q/c.py", "root.py"].into_iter().map(|path| file(path, "python", b"a\nb")).collect();
-    let artifact = build_artifact(
-        Path::new("/repo"),
-        &ParsedRepository { files },
-        ResolvedGraph { connections: vec![], external_nodes: vec![] },
-    )
-    .unwrap();
+    world.put((ParsedRepository { files }, Vec::<Connection>::new()));
+}
+
+#[then("metrics sorts modules by path and preserves file size and ancestry")]
+fn order(world: &mut World) {
+    let artifact = world.get::<Value>();
     let modules: Vec<_> = artifact["nodes"]
         .as_array()
         .unwrap()
@@ -120,8 +140,8 @@ fn file_lines_and_deterministic_module_order() {
     assert_eq!(first_file["ancestorStableKeys"], json!(["repository", "module:.", "module:z", "module:z/q"]));
 }
 
-#[test]
-fn artifact_enriches_connections_and_rechecks_in_place_edits() {
+#[given("a metrics repository with a type-only import from a.py to b.py")]
+fn imports(world: &mut World) {
     let repo = ParsedRepository { files: vec![file("a.py", "python", b""), file("b.py", "python", b"")] };
     let connection = Connection {
         source_key: "file:a.py".into(),
@@ -133,14 +153,19 @@ fn artifact_enriches_connections_and_rechecks_in_place_edits() {
         evidence: None,
         type_only: true,
     };
-    let mut artifact = build_artifact(
-        Path::new("/repo"),
-        &repo,
-        ResolvedGraph { connections: vec![connection], external_nodes: vec![] },
-    )
-    .unwrap();
+    world.put((repo, vec![connection]));
+}
+
+#[then("metrics records a file edge and full instability for a.py")]
+fn enrichment(world: &mut World) {
+    let artifact = world.get::<Value>();
     assert_eq!(artifact["edges"].as_array().unwrap().last().unwrap()["sourceLevel"], "file");
     assert_eq!(artifact["nodes"][2]["properties"]["instability"], json!(1.0));
+}
+
+#[then("metrics rejects a boolean fan-in and an unexpected node field after editing")]
+fn edits(world: &mut World) {
+    let mut artifact = world.take::<Value>();
     artifact["nodes"][0]["properties"]["fanIn"] = json!(true);
     assert!(validate_references(&artifact).unwrap_err().to_string().contains("nonnegative integer"));
     artifact["nodes"][0]["properties"].as_object_mut().unwrap().remove("fanIn");
@@ -148,8 +173,8 @@ fn artifact_enriches_connections_and_rechecks_in_place_edits() {
     assert!(validate_artifact(&artifact).is_err());
 }
 
-#[test]
-fn views_project_nearest_ancestors_and_preserve_node_order() {
+#[given("metrics calls within a class and across files in one module")]
+fn hierarchy(world: &mut World) {
     let nodes = vec![
         node("m", "module", None),
         node("b", "file", Some("m")),
@@ -167,7 +192,18 @@ fn views_project_nearest_ancestors_and_preserve_node_order() {
         edge("b", "a", "REFERENCES"),
         edge("a", "b", "CONTAINS"),
     ];
-    let views = build_dependency_views(&nodes, &edges);
+    world.put((nodes, edges));
+}
+
+#[when("metrics projects dependencies by level")]
+fn views(world: &mut World) {
+    let (nodes, edges) = world.get::<(Vec<Value>, Vec<Value>)>();
+    world.put(build_dependency_views(nodes, edges));
+}
+
+#[then("metrics keeps file order, combines edge evidence and omits module self-edges")]
+fn projection(world: &mut World) {
+    let views = world.get::<Value>();
     assert_eq!(views["file"]["nodes"], json!(["b", "a"]));
     assert_eq!(
         views["file"]["edges"][0],
@@ -178,38 +214,70 @@ fn views_project_nearest_ancestors_and_preserve_node_order() {
     assert_eq!(views["callable"]["edges"][0]["targetStableKey"], "fn2");
 }
 
-#[test]
-fn cycles_project_symbol_imports_and_exclude_type_only_and_symbol_self_imports() {
+#[given("a metrics callable importing its own file and a file that imports back")]
+fn back_edge(world: &mut World) {
     let nodes =
         vec![node("file:a", "file", None), node("file:b", "file", None), node("fn", "callable", Some("file:a"))];
     let edges =
         vec![edge("fn", "file:b", "IMPORTS"), edge("file:b", "file:a", "IMPORTS"), edge("fn", "file:a", "IMPORTS")];
-    let result = circular_dependencies(&nodes, &edges);
+    world.put((nodes, edges));
+}
+
+#[when("metrics identifies circular imports")]
+fn cycles(world: &mut World) {
+    let (nodes, edges) = world.get::<(Vec<Value>, Vec<Value>)>();
+    world.put(circular_dependencies(nodes, edges));
+}
+
+#[then("metrics reports only the two cross-file imports in the cycle")]
+fn pair(world: &mut World) {
+    let result = world.get::<Value>();
     assert_eq!(result["groups"][0]["nodeStableKeys"], json!(["file:a", "file:b"]));
     assert_eq!(result["groups"][0]["exampleCycle"], json!(["file:a", "file:b", "file:a"]));
     assert_eq!(result["groups"][0]["edges"].as_array().unwrap().len(), 2);
-    let mut excluded = edges.clone();
-    excluded[1]["typeOnly"] = json!(true);
-    assert_eq!(circular_dependencies(&nodes, &excluded), json!({"version": 1, "groups": []}));
 }
 
-#[test]
-fn cycle_identifiers_match_python_ascii_json_hash() {
-    let nodes = vec![node("file:é🦀", "file", None)];
-    let result = circular_dependencies(&nodes, &[edge("file:é🦀", "file:é🦀", "IMPORTS")]);
+#[when("the metrics return import becomes type-only")]
+fn type_only(world: &mut World) {
+    world.get_mut::<(Vec<Value>, Vec<Value>)>().1[1]["typeOnly"] = json!(true);
+}
+
+#[then("metrics reports no import groups")]
+fn acyclic(world: &mut World) {
+    assert_eq!(world.get::<Value>(), &json!({"version":1,"groups":[]}));
+}
+
+#[given("a metrics file named é🦀 importing itself")]
+fn unicode(world: &mut World) {
+    world.put((vec![node("file:é🦀", "file", None)], vec![edge("file:é🦀", "file:é🦀", "IMPORTS")]));
+}
+
+#[then("the metrics cycle identifier hashes ASCII-escaped JSON")]
+fn digest(world: &mut World) {
+    let result = world.get::<Value>();
     use sha2::{Digest, Sha256};
     let digest = format!("{:x}", Sha256::digest(br#"["file:\u00e9\ud83e\udd80"]"#));
     assert_eq!(result["groups"][0]["id"], format!("import-cycle:{digest}"));
 }
 
-#[test]
-fn callable_metrics_skip_nested_scopes_and_count_parameters_and_lines() {
+#[given("a metrics Python function with two parameters, nested loops and a nested function")]
+fn nested(world: &mut World) {
     let source = b"def brew(a, b):\n    for x in a:\n        while b:\n            if x:\n                pass\n    def nested():\n        if b:\n            pass\n";
     let tree = parse("python", source);
     let root = tree.root_node().named_child(0).unwrap();
     let mut file = file("a.py", "python", source);
     file.symbols.push(parsed_symbol(root, "function"));
-    callable_metrics(&mut file).unwrap();
+    world.put(file);
+}
+
+#[when("metrics measures the file callables")]
+fn measure(world: &mut World) {
+    callable_metrics(world.get_mut::<ParsedFile>()).unwrap();
+}
+
+#[then("metrics counts eight lines, two parameters, complexity six and depth three")]
+fn scores(world: &mut World) {
+    let file = world.get::<ParsedFile>();
     let symbol = &file.symbols[0];
     assert_eq!(symbol.parameter_count, Some(2));
     assert_eq!(symbol.line_count, Some(8));
@@ -221,55 +289,77 @@ fn callable_metrics_skip_nested_scopes_and_count_parameters_and_lines() {
     assert_eq!(complexity.max_decision_depth, 3);
 }
 
-#[test]
-fn alternatives_share_decision_depth() {
+#[given("a metrics Python function with if and two elif branches")]
+fn branches(world: &mut World) {
     let source = b"def brew(a):\n    if a:\n        pass\n    elif a:\n        pass\n    elif a:\n        pass\n";
+    world.put(source.to_vec());
+}
+
+#[when("metrics scores the Python decisions")]
+fn decisions(world: &mut World) {
+    let source = world.get::<Vec<u8>>();
     let tree = parse("python", source);
     let complexity =
         calculate_complexity(tree.root_node().named_child(0).unwrap(), &MetricPolicy::new("python"), source);
+    world.put(complexity);
+}
+
+#[then("metrics counts four paths at depth one")]
+fn depth(world: &mut World) {
+    let complexity = world.get::<Complexity>();
     assert_eq!(complexity.base_cyclomatic_complexity, 4);
     assert_eq!(complexity.max_decision_depth, 1);
 }
 
-#[test]
-fn configs_keep_mutation_settings_separate_and_reject_coercion() {
-    let root = tempfile::tempdir().unwrap();
-    assert_eq!(load_config(root.path()).unwrap(), default_config());
-    std::fs::write(
-        root.path().join("matis.json"),
-        r#"{"maxFileLines":null,"maxInstability":0,"mutations":{"rules":["logical.and-to-or"]}}"#,
-    )
-    .unwrap();
-    let config = load_config(root.path()).unwrap();
-    assert!(config.get("mutations").is_none());
-    assert_eq!(config["maxInstability"], json!(0.0));
-    assert_eq!(load_project_config(root.path()).unwrap()["mutations"]["rules"], json!(["logical.and-to-or"]));
+#[given("a metrics JavaScript function with nested try statements")]
+fn exceptions(world: &mut World) {
+    let source = b"function f() { try { try {} catch {} } catch {} }";
+    world.put(source.to_vec());
 }
 
-#[test]
-fn reports_recompute_dependencies_preserve_zeros_and_render_exact_markdown() {
+#[when("metrics scores complexity without a language policy")]
+fn fallback(world: &mut World) {
+    let source = world.get::<Vec<u8>>();
+    let tree = parse("javascript", source);
+    assert!(!tree.root_node().has_error());
+    world.put(matis::metrics::complexity::default_complexity(tree.root_node().named_child(0).unwrap(), source));
+}
+
+#[then("metrics omits exception nesting even after a JSON round trip")]
+fn unavailable(world: &mut World) {
+    let fallback = world.take::<Complexity>();
+    assert_eq!(fallback.nested_try_catches, None);
+    let serialized = serde_json::to_value(fallback).unwrap();
+    assert!(serialized.get("nestedTryCatches").is_none());
+    let restored: matis::domain::models::Complexity = serde_json::from_value(serialized).unwrap();
+    assert_eq!(restored.nested_try_catches, None);
+}
+
+#[given("a metrics artifact with an empty a.py and no dependencies")]
+fn empty_file(world: &mut World) {
     let mut file = node("file:a", "file", None);
     file["path"] = json!("a.py");
     file["qualifiedName"] = json!("a.py");
     file["properties"]["lineCount"] = json!(0);
-    let report = build_artifact_report(&json!({"nodes": [file], "edges": []})).unwrap();
-    for invalid in [Value::Null, json!({}), json!("edges")] {
-        let error = build_report(&json!({"nodes": [], "edges": invalid, "imports": []})).unwrap_err();
-        assert_eq!(error.to_string(), "edges must be an array");
-    }
-    let legacy = json!({"nodes": [], "imports": []});
-    assert_eq!(build_report(&legacy).unwrap(), build_artifact_report(&legacy).unwrap());
-    assert_eq!(
-        build_report(&json!({"nodes": [], "edges": [], "imports": []})).unwrap(),
-        build_report(&legacy).unwrap()
-    );
+    world.put(json!({"nodes":[file],"edges":[]}));
+}
+
+#[when("metrics builds the artifact report")]
+fn report(world: &mut World) {
+    let report = build_artifact_report(world.get::<Value>()).unwrap();
+    world.put(report);
+}
+
+#[then("metrics renders zeros and unavailable instability in the complete Markdown report")]
+fn markdown(world: &mut World) {
+    let report = world.get::<Value>();
     assert_eq!(
         report["nodes"][0]["metrics"],
         json!({"lineCount": 0, "functionCount": 0, "measuredFunctionCount": 0, "weightedComplexitySum": 0,
         "fanIn": 0, "fanOut": 0, "transitiveChangeImpact": 0, "instability": null})
     );
     assert_eq!(
-        render_markdown(&report),
+        render_markdown(report),
         concat!(
             "# Metrics\n\n- files: 1\n- modules: 0\n- types: 0\n- callables: 0\n- circularImportGroups: 0\n- parseErrors: 0\n\n",
             "## Files\n\n| Item | Location | Lines | Functions/methods | Measured functions/methods | Weighted complexity sum |\n| --- | --- | --- | --- | --- | --- |\n| `a.py` | `a.py` | 0 | 0 | 0 | 0 |\n\n",
@@ -279,164 +369,46 @@ fn reports_recompute_dependencies_preserve_zeros_and_render_exact_markdown() {
     );
 }
 
-#[test]
-fn checks_report_missing_enabled_metrics_but_skip_isolated_instability() {
-    let mut config = config_without_limits();
-    config["maxParameters"] = json!(0);
-    config["maxInstability"] = json!(0.0);
+#[given("a legacy metrics artifact with empty imports")]
+fn legacy(world: &mut World) {
+    world.put(json!({"nodes":[],"imports":[]}));
+}
+
+#[then("metrics treats absent edges like empty edges but rejects null, object and string edges")]
+fn legacy_edges(world: &mut World) {
+    let legacy = json!({"nodes":[],"imports":[]});
+    let report = world.get::<Value>();
+    for invalid in [Value::Null, json!({}), json!("edges")] {
+        let error = build_report(&json!({"nodes": [], "edges": invalid, "imports": []})).unwrap_err();
+        assert_eq!(error.to_string(), "edges must be an array");
+    }
+    assert_eq!(&build_report(&legacy).unwrap(), report);
+    assert_eq!(&build_report(&json!({"nodes":[],"edges":[],"imports":[]})).unwrap(), report);
+}
+
+#[given("a metrics report with unavailable parameters and an isolated file")]
+fn missing(world: &mut World) {
     let report = json!({"nodes": [{"subject": "a.brew", "kind": "function", "level": "callable", "path": "a.py", "line": 2, "metrics": {}},
         {"subject": "a.py", "kind": "file", "level": "file", "metrics": {"fanIn": 0, "fanOut": 0}}],
         "summary": {"circularImportGroups": 0}, "circularImports": [], "diagnostics": []});
-    let check = build_check(&report, &config).unwrap();
+    world.put(report);
+}
+
+#[when("metrics checks zero parameter and instability limits")]
+fn zero_limits(world: &mut World) {
+    let mut config = config_without_limits();
+    config["maxParameters"] = json!(0);
+    config["maxInstability"] = json!(0.0);
+    world.put(build_check(world.get::<Value>(), &config).unwrap());
+}
+
+#[then("metrics renders only the missing parameter finding and a success message for no findings")]
+fn message(world: &mut World) {
+    let check = world.get::<Value>();
     assert_eq!(check["findings"].as_array().unwrap().len(), 1);
     assert_eq!(
-        render_check(&check),
+        render_check(check),
         "## maxParameters: `a.brew`\n\nMeasured: N/A; maximum: 0.\n\n- `a.py:2`\n\n- Parameters is unavailable; cannot evaluate maximum 0.\n\nHow to fix: <https://github.com/matato-labs/matis/blob/main/docs/check-fixes.md#maxparameters>"
     );
     assert_eq!(render_check(&json!({"findings": []})), "All checks passed.");
-}
-
-fn config_without_limits() -> Value {
-    let mut config = default_config();
-    for limit in matis::metrics::config::LIMITS {
-        config[limit] = Value::Null;
-    }
-    config
-}
-
-fn count_check(actual: Value, maximum: Value) -> Value {
-    let mut config = config_without_limits();
-    config["maxFileLines"] = maximum;
-    let report = json!({"summary": {"circularImportGroups": 0}, "circularImports": [], "diagnostics": [],
-        "nodes": [{"subject": "a.py", "kind": "file", "level": "file", "path": "a.py", "line": null,
-            "metrics": {"lineCount": actual}}]});
-    build_check(&report, &config).unwrap()
-}
-fn invalid_project(root: &Path, source: &str) -> String {
-    std::fs::write(root.join("matis.json"), source).unwrap();
-    load_project_config(root).unwrap_err().to_string()
-}
-
-#[test]
-fn exception_nesting_is_unavailable_without_a_language_policy() {
-    use matis::metrics::complexity::default_complexity;
-    let source = b"function f() { try { try {} catch {} } catch {} }";
-    let mut parser = tree_sitter::Parser::new();
-    parser.set_language(&tree_sitter_language_pack::get_language("javascript").unwrap()).unwrap();
-    let tree = parser.parse(source, None).unwrap();
-    assert!(!tree.root_node().has_error());
-    let fallback = default_complexity(tree.root_node().named_child(0).unwrap(), source);
-    assert_eq!(fallback.nested_try_catches, None);
-    let serialized = serde_json::to_value(fallback).unwrap();
-    assert!(serialized.get("nestedTryCatches").is_none());
-    let restored: matis::domain::models::Complexity = serde_json::from_value(serialized).unwrap();
-    assert_eq!(restored.nested_try_catches, None);
-}
-
-#[test]
-fn arbitrary_size_limits_remain_exact_json_integers() {
-    let integer = "9".repeat(400);
-    let number: Value = serde_json::from_str(&integer).unwrap();
-    let root = tempfile::tempdir().unwrap();
-    std::fs::write(root.path().join("matis.json"), format!("{{\"maxFileLines\":{integer}}}")).unwrap();
-    assert_eq!(load_config(root.path()).unwrap()["maxFileLines"].to_string(), integer);
-    for rule in [
-        "maxFileLines",
-        "maxFunctionLines",
-        "maxParameters",
-        "maxWeightedComplexity",
-        "maxDecisionDepth",
-        "maxNestedLoops",
-        "maxNestedTryCatches",
-        "maxCircularImportGroups",
-        "maxChangeImpact",
-        "maxFanIn",
-        "maxFanOut",
-    ] {
-        assert_eq!(validate_config(&json!({rule: number})).unwrap()[rule], number);
-    }
-    assert_eq!(count_check(number.clone(), number)["findings"], json!([]));
-}
-
-#[test]
-fn integer_comparisons_do_not_round_above_u64_or_f64_precision() {
-    let maximum: Value = serde_json::from_str("18446744073709551616").unwrap();
-    let above: Value = serde_json::from_str("18446744073709551617").unwrap();
-    let finding = count_check(above.clone(), maximum.clone());
-    assert_eq!(finding["findings"][0]["actual"], above);
-    assert_eq!(finding["findings"][0]["limit"], maximum);
-    assert_eq!(
-        count_check(json!(18446744073709551616.0), json!(18446744073709551615u64))["findings"]
-            .as_array()
-            .unwrap()
-            .len(),
-        1
-    );
-    assert_eq!(count_check(json!(1.5), json!(1))["findings"].as_array().unwrap().len(), 1);
-    assert_eq!(count_check(json!(-1.5), json!(0))["findings"], json!([]));
-}
-
-#[test]
-fn arbitrary_cycle_group_limits_do_not_require_u64() {
-    let maximum: Value = serde_json::from_str(&"9".repeat(400)).unwrap();
-    let report = json!({"nodes": [], "summary": {"circularImportGroups": 1}, "circularImports": [], "diagnostics": []});
-    assert_eq!(build_check(&report, &json!({"maxCircularImportGroups": maximum})).unwrap(), json!({"findings": []}));
-}
-
-#[test]
-fn negative_large_integers_and_fractional_limits_have_exact_python_errors() {
-    let root = tempfile::tempdir().unwrap();
-    let negative = format!("-{}", "9".repeat(100));
-    let error = invalid_project(root.path(), &format!("{{\"maxFileLines\":{negative}}}"));
-    let abbreviated = format!("-{}...{}", "9".repeat(24), "9".repeat(24));
-    assert!(error.contains(&format!("[type=greater_than_equal, input_value={abbreviated}, input_type=int]")));
-    let fractional = invalid_project(root.path(), "{\"maxFileLines\":18446744073709551616.5}");
-    assert!(fractional.contains("[type=int_type, input_value=1.8446744073709552e+19, input_type=float]"));
-    let overflow = invalid_project(root.path(), "{\"maxFileLines\":1e400}");
-    assert!(overflow.contains("[type=int_type, input_value=inf, input_type=float]"));
-}
-
-#[test]
-fn nonfinite_json_tokens_match_python_validation_diagnostics() {
-    let root = tempfile::tempdir().unwrap();
-    for (token, representation) in [("NaN", "nan"), ("Infinity", "inf"), ("-Infinity", "-inf")] {
-        let error = invalid_project(root.path(), &format!("{{\"maxInstability\":{token}}}"));
-        assert_eq!(
-            error,
-            format!(
-                "Invalid {}: 1 validation error for ProjectConfig\nmaxInstability\n  Input should be a finite number [type=finite_number, input_value={representation}, input_type=float]\n    For further information visit https://errors.pydantic.dev/2.14/v/finite_number",
-                root.path().join("matis.json").display()
-            )
-        );
-    }
-    assert!(
-        invalid_project(root.path(), "{\"maxParameters\":NaN}")
-            .contains("[type=int_type, input_value=nan, input_type=float]")
-    );
-    assert!(
-        invalid_project(root.path(), "{\"mutations\":{\"rules\":[Infinity]}}")
-            .contains("[type=string_type, input_value=inf, input_type=float]")
-    );
-}
-
-#[test]
-fn quoted_tokens_and_internal_marker_strings_remain_strings() {
-    let root = tempfile::tempdir().unwrap();
-    assert!(
-        invalid_project(root.path(), r#"{"maxInstability":"NaN"}"#)
-            .contains("[type=float_type, input_value='NaN', input_type=str]")
-    );
-    let error = invalid_project(root.path(), r#"{"maxInstability":"\u0000matis:nonfinite:NaN","maxParameters":NaN}"#);
-    assert!(error.contains("type=float_type"));
-    assert!(error.contains("type=int_type, input_value=nan"));
-}
-
-#[test]
-fn reverse_impact_handles_long_chains_without_recursion() {
-    let count = 4096;
-    let nodes: Vec<_> = (0..count).map(|i| format!("n{i:04}")).collect();
-    let edges: Vec<_> = nodes.windows(2).map(|pair| edge(&pair[0], &pair[1], "DEPENDS_ON")).collect();
-    let metrics: BTreeMap<_, _> = dependency_metrics(&json!({"nodes": nodes, "edges": edges}));
-    assert_eq!(metrics["n4095"]["transitiveChangeImpact"], 4095);
-    assert_eq!(metrics["n0000"]["transitiveChangeImpact"], 0);
 }

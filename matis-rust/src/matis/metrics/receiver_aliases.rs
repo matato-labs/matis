@@ -90,51 +90,36 @@ impl AliasGraph {
 mod tests {
     use super::*;
 
-    fn aliases(equations: &[(&str, &str)]) -> Vec<(String, String)> {
-        equations.iter().map(|(left, right)| (left.to_string(), right.to_string())).collect()
+    use cucumber::{given, then, when};
+
+    type Equations = Vec<(String, String)>;
+
+    #[given(regex = r"^receiver aliases are (.+)$")]
+    fn aliases(world: &mut crate::World, assignments: String) {
+        let equations: Equations = assignments
+            .split(", ")
+            .filter(|s| *s != "absent")
+            .map(|s| {
+                let (left, right) = s.split_once('=').unwrap();
+                (left.to_owned(), right.to_owned())
+            })
+            .collect();
+        world.put(equations);
     }
 
-    fn reachable(equations: &[(&str, &str)], source: &str, target: &str) -> bool {
-        reaches(&aliases(equations), source, &[target.to_owned()].into())
+    fn path(value: String) -> String {
+        if value == "deep" { format!("x{}", ".field".repeat(4096)) } else { value }
     }
 
-    #[test]
-    fn self_expansion_reaches_observed_terms_without_generating_paths() {
-        let deep = format!("x{}", ".field".repeat(4096));
-        assert!(reachable(&[("x", "x.field")], "x", &deep));
-        assert!(reachable(&[("x", "x.field")], &deep, "x"));
-        assert!(!reachable(&[("x", "x.field")], "x", "x.other"));
+    #[when(regex = r"^receiver alias lookup compares (\S+) with (\S+)$")]
+    fn compare(world: &mut crate::World, source: String, target: String) {
+        let result = reaches(world.get::<Equations>(), &path(source), &[path(target)].into());
+        world.put(result);
     }
 
-    #[test]
-    fn mutual_expansion_and_branching_cycles_terminate() {
-        let equations = [("x", "y.a"), ("y", "x.b"), ("x", "x.c"), ("y", "y.d")];
-        assert!(reachable(&equations, "x", "x.b.a.b.a"));
-        assert!(reachable(&equations, "x", "y.a.c"));
-        assert!(!reachable(&equations, "x", "unrelated.a"));
-    }
-
-    #[test]
-    fn finite_chains_keep_reverse_prefix_substitution_and_boundaries() {
-        let equations = [("alias", "root"), ("other", "alias.dep")];
-        assert!(reachable(&equations, "root.dep.child", "other.child"));
-        assert!(reachable(&equations, "other.child", "root.dep.child"));
-        assert!(!reachable(&equations, "rooted.dep.child", "other.child"));
-        assert!(!reachable(&equations, "root.dep.child", "other.children"));
-    }
-
-    #[test]
-    fn transient_unobserved_paths_do_not_hide_reachable_writes() {
-        // Derivation needs x.a.b -> y.b -> z.c.b, neither intermediate is a query.
-        assert!(reachable(&[("y", "x.a"), ("y", "z.c")], "x.a.b", "z.c.b"));
-        assert!(reachable(&[("x", "y.a"), ("x", "z.b")], "y.a.c", "z.b.c"));
-    }
-
-    #[test]
-    fn equal_fields_do_not_imply_equal_receivers() {
-        let equations = [("alias", "x.run"), ("alias", "y.run")];
-        assert!(reachable(&equations, "x.run", "y.run"));
-        assert!(!reachable(&equations, "x", "y"));
+    #[then(regex = r"^receiver alias reachability is (true|false)$")]
+    fn reachability(world: &mut crate::World, expected: bool) {
+        assert_eq!(*world.get::<bool>(), expected);
     }
 
     fn expansions(path: &str, equations: &[(String, String)]) -> Vec<String> {
@@ -155,37 +140,23 @@ mod tests {
         seen
     }
 
-    fn assert_finite_equivalence(equations: &[(&str, &str)], source: &str) {
-        let equations = aliases(equations);
-        let expanded = finite_expansion(source, &equations);
+    #[when(regex = r"^receiver aliases expand from (\S+)$")]
+    fn expand(world: &mut crate::World, source: String) {
+        let expanded = finite_expansion(&source, world.get::<Equations>());
+        world.put((source, expanded));
+    }
+
+    #[then("receiver alias lookup matches explicit expansion including absent paths")]
+    fn equivalence(world: &mut crate::World) {
+        let equations = world.get::<Equations>();
+        let (source, expanded) = world.get::<(String, BTreeSet<String>)>();
         let targets: BTreeSet<_> = expanded.iter().cloned().chain(["absent".into(), "rooted.child".into()]).collect();
         for target in targets {
             assert_eq!(
-                reaches(&equations, source, &[target.clone()].into()),
+                reaches(equations, source, &[target.clone()].into()),
                 expanded.contains(&target),
                 "{source} -> {target}: {equations:?}"
             );
         }
-    }
-
-    #[test]
-    fn finite_graphs_match_explicit_prefix_expansion() {
-        let cases: &[(&[(&str, &str)], &str)] = &[
-            (&[], "a.b"),
-            (&[("a", "b")], "a.c"),
-            (&[("a", "b.c"), ("b", "d.e"), ("f", "d.e.c")], "a.g"),
-            (&[("a", "b.c"), ("a", "b.d")], "a.e"),
-            (&[("a", "b"), ("b", "c"), ("c", "a")], "a.c"),
-            (&[("a", "b.c"), ("d", "b.c.e"), ("e", "d.f")], "a.e.f"),
-        ];
-        for (equations, source) in cases {
-            assert_finite_equivalence(equations, source);
-        }
-    }
-
-    #[test]
-    fn literal_text_not_identifier_validation_defines_alias_components() {
-        assert!(reachable(&[("alias", "factory(a.b)")], "alias.child", "factory(a.b).child"));
-        assert!(reachable(&[("alias", "pkg::Type")], "alias.child", "pkg::Type.child"));
     }
 }

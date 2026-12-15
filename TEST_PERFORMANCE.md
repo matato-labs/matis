@@ -1,83 +1,49 @@
-# Rust test structure and timing
+# Rust test suites
 
-## Structure
+Use a language snapshot when the contract is the complete output for a sample project. Use a Cucumber scenario when the contract is a decision, a failure mode, or a workflow. For example, a snapshot captures the Python graph. A scenario checks that failed discovery leaves the previous graph available.
 
-The deleted Python suite separated unit tests by production module. The Rust suite now uses the same folder structure without adding a mocking dependency or exposing private APIs.
+## Run the tests
 
-```text
-matis-rust/tests/
-  unit/
-    cli/                  # Direct schema and option parsing
-    parsing/adapters/     # Record assembly, policy, and syntax contracts
-    metrics/adapters/     # In-memory metrics and resolution contracts
-    mutations/            # Config, matching, and outcome logic
-  integration/
-    cli/                  # Binary output and service handoff
-    parsing/              # Real discovery failures
-    persistence/          # SQLite, migrations, and reindexing
-    services/             # Navigation and budgets
-    mutations/            # Subprocesses, signals, restoration, and manifests
-    pipeline/             # Full sample and snapshot parity
-    support/              # Shared isolated project and process helpers
-  unit.rs                 # Public API unit-test entry point
-  integration.rs          # Public API integration-test entry point
-  code_samples/           # Unchanged analyzer inputs
-  snapshots/              # Unchanged reference outputs
-```
-
-Rust modules include private tests with `#[path]`. These tests retain access to private functions without public test APIs. Small existing inline tests remain beside their functions. Library integration modules contain `integration_tests` in their names. The fast command excludes those modules. The full command excludes nothing.
-
-CLI option matrices call Clap and `GraphOptions` in-process. Binary tests retain representative usage errors, database checks, numeric handoff, source output, and overflow behavior. The three CLI integration files now start 29 processes instead of 107. Parsing policy tests use paths and rule records without walking a project. Parser assembly tests accept native-shaped records instead of processing a complete sample. Grammar-specific tests still use real syntax trees where tree-sitter nodes are the contract.
-
-Mutation config and outcome tests are separate from real process and snapshot tests. SQLite migration and storage tests remain real integration tests. Replacing these boundaries with mocks would lose the behavior they verify.
-
-The former 15 external test binaries are now two. This reduces separate compilation and linking, shares helper code, and lets integration groups run concurrently. Temporary projects and databases remain isolated per test. No snapshots changed. Production behavior and dependencies are unchanged.
-
-## Commands
-
-Run from the repository root. Fast development suite:
+Run commands from the repository root. The full suite uses Git, Python 3.11 or later, and Node 24. It does not need a separate Gherkin runner or an npm install.
 
 ```sh
-cargo test --manifest-path matis-rust/Cargo.toml --locked --lib --test unit -- --skip integration_tests
-```
-
-Focused CLI or parsing unit tests:
-
-```sh
-cargo test --manifest-path matis-rust/Cargo.toml --locked --lib cli:: -- --skip integration_tests
-cargo test --manifest-path matis-rust/Cargo.toml --locked --lib parsing:: -- --skip integration_tests
-```
-
-Public integration contracts, optionally filtered to one layer:
-
-```sh
-cargo test --manifest-path matis-rust/Cargo.toml --locked --test integration
-cargo test --manifest-path matis-rust/Cargo.toml --locked --test integration -- services::
-```
-
-`--test integration` does not include private library integration tests. Run the complete suite before completion:
-
-```sh
+# All scenarios and language snapshots
 cargo test --manifest-path matis-rust/Cargo.toml --locked --all-targets
+
+# Language snapshots only
+cargo test --manifest-path matis-rust/Cargo.toml --locked --test snapshots
+
+# Isolated logic without starting CLI processes or opening databases
+cargo test --manifest-path matis-rust/Cargo.toml --locked --lib --test bdd -- --tags @fast
+
+# Command parsing and end-to-end CLI behavior
+cargo test --manifest-path matis-rust/Cargo.toml --locked --lib --test bdd -- --tags @cli
+
+# One private behavior or one public workflow
+cargo test --manifest-path matis-rust/Cargo.toml --locked --lib -- --tags @resolution
+cargo test --manifest-path matis-rust/Cargo.toml --locked --test bdd -- --tags @viewer
 ```
 
-Mutation targets in `matis.json` use the new entry points and module filters. They retain their previous integration groups. Their commands also run library tests; they do not use the fast suite's integration exclusion.
+`--lib` runs `tests/features/lib/`. It can reach private code without changing the public API. `--test bdd` runs `tests/features/external/` against public APIs, real binaries, the offline viewer modules and the release script. A filter must select steps in each requested target. For example, use only `--test bdd` with `@release` or `@metrics`. Use `--name 'part of a scenario name'` instead of `--tags` to select by name. Do not send Cucumber arguments to the snapshot target. It uses the standard Rust test harness.
 
-## Measurements
+Cucumber fails on invalid features, undefined steps, failed assertions and empty selections. The runner excludes `@unix` on other platforms. Manual timings stay out of normal runs, including filtered runs. Run them separately, one at a time:
 
-Measured sequentially on the same machine, with warm build artifacts and default Rust test parallelism. Compilation warm-up was excluded. The baseline used the unchanged `HEAD` source in a temporary directory, with the same Cargo target directory. These are wall-clock observations, not timing assertions.
+```sh
+cargo test --manifest-path matis-rust/Cargo.toml --locked --lib -- --include-manual --tags @manual --concurrency 1
+```
 
-| Suite | Before | After |
-| --- | ---: | ---: |
-| Complete suite | 24.77 s | 18.75–19.73 s; median 19.59 s |
-| Fast isolated suite | Not separate | 0.69 s; 235 tests |
-| Focused CLI unit tests | Not measured | 0.15 s |
-| Focused parsing unit tests | Not measured | 0.37 s |
+## Add coverage
 
-The full-suite median is about 21% below the single baseline run. The complete suite passes 378 tests, with no ignored tests. The fast suite passes 203 library tests and 32 public API tests. It excludes 39 library integration tests and the 104 external integration tests.
+For snapshots, edit the analyzer inputs in `matis-rust/tests/code_samples/`. Check the reference output in `matis-rust/tests/snapshots/` against the intended language change. `tests/snapshots.rs` loads only snapshot comparisons.
 
-Timing varies with machine load. The fast command deliberately runs less than the complete suite. It is not a replacement for integration validation.
+For behavior, start with a `.feature` file. Express the input, action and observable result in domain terms. Use a scenario outline when one rule covers several cases. Tag the feature by domain and add `@fast` to isolated examples. The mutation commands in `matis.json` select these tags.
 
-## Validation
+```gherkin
+Scenario: A missing lockfile package prevents a partial update
+  Given the manifest declares version 0.1.0
+  And the lockfile has no packages
+  When the release job stamps version 0.1.1
+  Then the release job reports a missing lockfile package and leaves the manifest unchanged
+```
 
-Passed: all Rust targets, release binaries, formatting, Clippy with warnings denied, and whole-repository Matis analysis. An independent review checked the moved assertions and mutation filters. No mutation campaign ran. Dashboard checks were not needed because dashboard code and shared output contracts did not change.
+Reuse step definitions across examples. Keep isolated steps in `tests/unit/` and process, database and pipeline steps in `tests/integration/`. Use `#[path]` inside a `#[cfg(test)]` module for private access. The two Cucumber targets share `tests/bdd/world.rs`. Each scenario gets a new `World`. Store one fixture or observation per type. Use a named struct if two values have the same type. Keep temporary directories alive in the world until the scenario ends.
