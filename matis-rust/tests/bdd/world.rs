@@ -1,3 +1,6 @@
+#[path = "mutation_target.rs"]
+pub mod mutation_target;
+
 use cucumber::{StatsWriter as _, World as _, cli, tag::Ext as _};
 use std::any::{Any, TypeId, type_name};
 use std::collections::HashMap;
@@ -41,6 +44,7 @@ struct Options {
 }
 
 pub fn run(features: &str) {
+    mutation_target::run_if_requested();
     let mut cli = cli::Opts::<_, _, _, Options>::parsed();
     // Cucumber's built-in filters override filter_run. Apply them together so
     // selecting a domain cannot enable timing checks or unsupported platforms.

@@ -18,11 +18,11 @@ Feature: Protect mutation project inputs and hold locks during analysis and rest
 
     Examples:
       | mapping  | file          |
-      | empty    | source.py     |
-      | empty    | unselected.py |
-      | mapped   | source.py     |
-      | mapped   | unselected.py |
-      | unmapped | unselected.py |
+      | empty    | source.rs     |
+      | empty    | unselected.rs |
+      | mapped   | source.rs     |
+      | mapped   | unselected.rs |
+      | unmapped | unselected.rs |
 
   @unix
   Scenario Outline: Protect ignored files even through a directory alias
@@ -35,9 +35,9 @@ Feature: Protect mutation project inputs and hold locks during analysis and rest
 
     Examples:
       | file              |
-      | source.py         |
-      | ignored/source.py |
-      | alias/source.py   |
+      | source.rs         |
+      | ignored/source.rs |
+      | alias/source.rs   |
 
   Scenario Outline: Exclude overlapping roots in either direction
     Given a nested mutation project
@@ -66,10 +66,10 @@ Feature: Protect mutation project inputs and hold locks during analysis and rest
 
     Examples:
       | rules   | file          |
-      | empty   | source.py     |
-      | empty   | unselected.py |
-      | enabled | source.py     |
-      | enabled | unselected.py |
+      | empty   | source.rs     |
+      | empty   | unselected.rs |
+      | enabled | source.rs     |
+      | enabled | unselected.rs |
 
   Scenario Outline: Replace hard links without truncating project files
     Given mutation results and logs are hard links to <results> and <log>
@@ -78,8 +78,8 @@ Feature: Protect mutation project inputs and hold locks during analysis and rest
 
     Examples:
       | results    | log        |
-      | source.py  | matis.json |
-      | matis.json | source.py  |
+      | source.rs  | matis.json |
+      | matis.json | source.rs  |
 
   Scenario: Independent projects can run at the same time
     Given two sibling mutation projects

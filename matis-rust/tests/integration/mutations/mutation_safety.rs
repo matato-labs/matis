@@ -1,4 +1,5 @@
 //! Regression tests for mutation output preservation and the analysis lock boundary.
+use crate::scenarios::mutation_target::command as target_command;
 use cucumber::{given, then, when};
 use matis::mutations::{config::MutationConfig, digest, runner::MutationRunner};
 use serde_json::{Value, json};
@@ -9,18 +10,19 @@ use std::{
     time::{Duration, Instant},
 };
 
-const SOURCE: &[u8] = b"value = 1 < 2\n";
+const SOURCE: &[u8] = b"const VALUE: bool = 1 < 2;\n";
 
 fn config() -> MutationConfig {
     MutationConfig::from_value(&json!({"targets": {"unit": {
-        "sources": ["source.py"], "command": ["python3", "-c", "print('ok')"]
+        "sources": ["source.rs"], "command": target_command("pass")
     }}}))
     .unwrap()
 }
 
 fn manifest() -> Value {
-    json!({"id": "m", "path": "source.py", "ruleId": "comparison.less-to-greater",
-        "sourceHash": digest(SOURCE), "span": {"startByte": 10, "endByte": 11, "startLine": 1},
+    let start = SOURCE.iter().position(|&b| b == b'<').unwrap();
+    json!({"id": "m", "path": "source.rs", "ruleId": "comparison.less-to-greater",
+        "sourceHash": digest(SOURCE), "span": {"startByte": start, "endByte": start + 1, "startLine": 1},
         "originalBytes": "PA==", "replacementBytes": "Pg==", "originalText": "<", "replacement": ">"})
 }
 
@@ -31,11 +33,11 @@ fn command(root: &Path, output: &str) -> Command {
     command
 }
 
-fn project_config(root: &Path, rules: Value, script: &str) {
+fn project_config(root: &Path, rules: Value, action: &str) {
     fs::write(
         root.join("matis.json"),
         serde_json::to_vec(&json!({"mutations": {"rules": rules, "targets": {"unit": {
-            "sources": ["source.py"], "command": ["python3", "-c", script], "timeoutSeconds": 5
+            "sources": ["source.rs"], "command": target_command(action), "timeoutSeconds": 5
         }}}}))
         .unwrap(),
     )
@@ -45,7 +47,7 @@ fn project_config(root: &Path, rules: Value, script: &str) {
 #[given("a mutation campaign project with a comparison")]
 fn setup(world: &mut crate::World) {
     let project = tempfile::tempdir().unwrap();
-    fs::write(project.path().join("source.py"), SOURCE).unwrap();
+    fs::write(project.path().join("source.rs"), SOURCE).unwrap();
     world.put(project);
 }
 fn root(world: &crate::World) -> &Path {
@@ -55,9 +57,9 @@ fn root(world: &crate::World) -> &Path {
 #[given("two mutation targets cover the same comparison")]
 fn overlap(world: &mut crate::World) {
     let root = root(world);
-    let target = |script: &str| {
+    let target = |action: &str| {
         json!({
-            "sources": ["source.py"], "command": ["python3", "-c", script], "timeoutSeconds": 5
+            "sources": ["source.rs"], "command": target_command(action), "timeoutSeconds": 5
         })
     };
     fs::write(
@@ -65,8 +67,8 @@ fn overlap(world: &mut crate::World) {
         serde_json::to_vec(&json!({"mutations": {
             "rules": ["comparison.less-to-greater"],
             "targets": {
-                "unit": target("print('selected')"),
-                "unselected": target("raise RuntimeError('unselected target ran')")
+                "unit": target("pass"),
+                "unselected": target("fail")
             }
         }}))
         .unwrap(),
@@ -90,7 +92,7 @@ fn selected_only(world: &mut crate::World) {
     assert_eq!(results[0]["outcome"], "survived");
     assert_eq!(results[0]["targets"].as_array().unwrap().len(), 1);
     assert_eq!(results[0]["targets"][0]["name"], "unit");
-    assert_eq!(fs::read(root.join("source.py")).unwrap(), SOURCE);
+    assert_eq!(fs::read(root.join("source.rs")).unwrap(), SOURCE);
 }
 
 #[when("the mutation candidates are saved before the source changes")]
@@ -106,8 +108,8 @@ fn save(world: &mut crate::World) {
 fn stale(world: &mut crate::World) {
     let root = root(world);
     let database = root.join("database.sqlite");
-    for source in [SOURCE, b"value = 3 < 4\n".as_slice()] {
-        fs::write(root.join("source.py"), source).unwrap();
+    for source in [SOURCE, b"const VALUE: bool = 3 < 4;\n".as_slice()] {
+        fs::write(root.join("source.rs"), source).unwrap();
         assert_saved_cli_uses_saved_candidates(root, &database, source);
     }
     let live = command(root, "live-results").output().unwrap();
@@ -127,13 +129,13 @@ fn assert_saved_cli_uses_saved_candidates(root: &Path, database: &Path, source: 
         if source != SOURCE {
             assert!(error.contains("Stale or invalid mutation candidate"), "{error}");
         }
-        assert_eq!(fs::read(root.join("source.py")).unwrap(), source);
+        assert_eq!(fs::read(root.join("source.rs")).unwrap(), source);
     }
 }
 
 #[given("an unselected mutation source has no candidate")]
 fn unselected(world: &mut crate::World) {
-    fs::write(root(world).join("unselected.py"), b"value = 42\n").unwrap();
+    fs::write(root(world).join("unselected.rs"), b"const VALUE: u32 = 42;\n").unwrap();
 }
 
 #[when(regex = r"^the mutation API writes (empty|mapped|unmapped) results to (\S+)$")]
@@ -155,8 +157,8 @@ fn rejected(world: &mut crate::World) {
 
 #[then("both mutation source files remain unchanged")]
 fn preserved(world: &mut crate::World) {
-    assert_eq!(fs::read(root(world).join("source.py")).unwrap(), SOURCE);
-    assert_eq!(fs::read(root(world).join("unselected.py")).unwrap(), b"value = 42\n");
+    assert_eq!(fs::read(root(world).join("source.rs")).unwrap(), SOURCE);
+    assert_eq!(fs::read(root(world).join("unselected.rs")).unwrap(), b"const VALUE: u32 = 42;\n");
 }
 
 #[cfg(unix)]
@@ -164,9 +166,9 @@ fn preserved(world: &mut crate::World) {
 fn ignored(world: &mut crate::World) {
     let root = root(world);
     fs::create_dir(root.join("ignored")).unwrap();
-    fs::write(root.join("source.py"), SOURCE).unwrap();
-    fs::write(root.join("ignored/source.py"), SOURCE).unwrap();
-    fs::write(root.join(".matisignore"), "source.py\nignored/\n").unwrap();
+    fs::write(root.join("source.rs"), SOURCE).unwrap();
+    fs::write(root.join("ignored/source.rs"), SOURCE).unwrap();
+    fs::write(root.join(".matisignore"), "source.rs\nignored/\n").unwrap();
     std::os::unix::fs::symlink("ignored", root.join("alias")).unwrap();
     project_config(root, json!([]), "pass");
 }
@@ -191,7 +193,7 @@ fn nested(world: &mut crate::World) {
     let sub = root.join("sub");
     fs::create_dir(&sub).unwrap();
     for directory in [root, sub.as_path()] {
-        fs::write(directory.join("source.py"), SOURCE).unwrap();
+        fs::write(directory.join("source.rs"), SOURCE).unwrap();
         project_config(directory, json!([]), "pass");
     }
 }
@@ -223,7 +225,7 @@ fn lock_error(world: &mut crate::World) {
 fn intact(world: &mut crate::World) {
     for dir in [root(world).to_path_buf(), root(world).join("sub")] {
         assert!(!dir.join("results").exists());
-        assert_eq!(fs::read(dir.join("source.py")).unwrap(), SOURCE);
+        assert_eq!(fs::read(dir.join("source.rs")).unwrap(), SOURCE);
     }
 }
 
@@ -268,13 +270,13 @@ fn twice(world: &mut crate::World) {
 
 #[then("the mutation rerun preserves source and configuration")]
 fn originals(world: &mut crate::World) {
-    assert_eq!(fs::read(root(world).join("source.py")).unwrap(), SOURCE);
+    assert_eq!(fs::read(root(world).join("source.rs")).unwrap(), SOURCE);
     assert_eq!(fs::read(root(world).join("matis.json")).unwrap(), b"{}\n");
 }
 
 fn assert_preserved_run(runner: &MutationRunner<'_>, root: &Path) {
     assert_eq!(runner.run(&[manifest()], &root.join("results")).unwrap(), json!({"survived": 1}));
-    assert_eq!(fs::read(root.join("source.py")).unwrap(), SOURCE);
+    assert_eq!(fs::read(root.join("source.rs")).unwrap(), SOURCE);
     assert_eq!(fs::read(root.join("matis.json")).unwrap(), b"{}\n");
     assert_eq!(fs::read(root.join("results.logs/0-0.log")).unwrap(), b"ok\n");
     let result: Value = serde_json::from_slice(&fs::read(root.join("results")).unwrap()).unwrap();
@@ -304,7 +306,7 @@ fn siblings(world: &mut crate::World) {
     let second_root = root(world).join("second");
     for root in [&first_root, &second_root] {
         fs::create_dir(root).unwrap();
-        fs::write(root.join("source.py"), SOURCE).unwrap();
+        fs::write(root.join("source.rs"), SOURCE).unwrap();
     }
 
     project_config(&second_root, json!(["comparison.less-to-greater"]), "pass");
@@ -314,14 +316,10 @@ fn siblings(world: &mut crate::World) {
 fn pause(world: &mut crate::World, folder: String) {
     let dir = root(world).join(folder);
     let root = dir.as_path();
-    project_config(
-        root,
-        json!(["comparison.less-to-greater"]),
-        "from pathlib import Path; import time; Path('ready').touch()\nwhile not Path('release').exists(): time.sleep(0.01)",
-    );
+    project_config(root, json!(["comparison.less-to-greater"]), "pause");
     let mut first = Process(command(root, "first").stdout(Stdio::null()).stderr(Stdio::inherit()).spawn().unwrap());
     await_ready(&mut first, root);
-    assert_ne!(fs::read(root.join("source.py")).unwrap(), SOURCE);
+    assert_ne!(fs::read(root.join("source.rs")).unwrap(), SOURCE);
 
     world.put(first);
 }
@@ -340,11 +338,11 @@ fn independent(world: &mut crate::World) {
     let mut first = world.take::<Process>();
 
     assert!(first.0.try_wait().unwrap().is_none());
-    assert_ne!(fs::read(first_root.join("source.py")).unwrap(), SOURCE);
-    assert_eq!(fs::read(second_root.join("source.py")).unwrap(), SOURCE);
+    assert_ne!(fs::read(first_root.join("source.rs")).unwrap(), SOURCE);
+    assert_eq!(fs::read(second_root.join("source.rs")).unwrap(), SOURCE);
     fs::write(first_root.join("release"), b"").unwrap();
     assert!(first.0.wait().unwrap().success());
-    assert_eq!(fs::read(first_root.join("source.py")).unwrap(), SOURCE);
+    assert_eq!(fs::read(first_root.join("source.rs")).unwrap(), SOURCE);
 }
 
 #[then("the active mutation project stays locked through restoration")]
@@ -353,7 +351,7 @@ fn locked(world: &mut crate::World) {
     assert!(!root.join("second").exists());
     let settings = config();
     assert!(MutationRunner::new(&root.join("."), &settings).is_err());
-    assert_ne!(fs::read(root.join("source.py")).unwrap(), SOURCE);
+    assert_ne!(fs::read(root.join("source.rs")).unwrap(), SOURCE);
 }
 
 #[when("the paused mutation command finishes")]
@@ -370,7 +368,7 @@ fn release(world: &mut crate::World) {
         assert!(Instant::now() < deadline, "runner restoration timeout");
         std::thread::sleep(Duration::from_millis(10));
     }
-    assert_eq!(fs::read(root.join("source.py")).unwrap(), SOURCE);
+    assert_eq!(fs::read(root.join("source.rs")).unwrap(), SOURCE);
 }
 
 #[then("a new mutation campaign succeeds after restoration")]
@@ -380,5 +378,5 @@ fn rerun(world: &mut crate::World) {
     assert!(rerun.status.success(), "{}", String::from_utf8_lossy(&rerun.stderr));
     let result: Value = serde_json::from_slice(&fs::read(root.join("second")).unwrap()).unwrap();
     assert_eq!(result["outcome"], "survived");
-    assert_eq!(fs::read(root.join("source.py")).unwrap(), SOURCE);
+    assert_eq!(fs::read(root.join("source.rs")).unwrap(), SOURCE);
 }

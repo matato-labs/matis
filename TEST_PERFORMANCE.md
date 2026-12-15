@@ -4,7 +4,7 @@ Use a language snapshot when the contract is the complete output for a sample pr
 
 ## Run the tests
 
-Run commands from the repository root. The full suite uses Git, Python 3.11 or later, and Node 24. It does not need a separate Gherkin runner or an npm install.
+Run commands from the repository root. The full suite uses Git, Python 3.11 or later, and Node 24. Only the release scenarios run Python. The mutation scenarios start the Rust test executable as a child process. Python source samples are analyzer inputs, not executable test helpers. The suite does not need a separate Gherkin runner or an npm install.
 
 ```sh
 # All scenarios and language snapshots

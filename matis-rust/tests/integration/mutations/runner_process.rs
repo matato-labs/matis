@@ -1,5 +1,6 @@
 //! Real subprocess tests keep signals isolated from the Rust test harness.
 use super::{config::MutationConfig, digest, runner::MutationRunner};
+use crate::scenarios::mutation_target::command as target_command;
 use anyhow::Result;
 use cucumber::{given, then, when};
 use serde_json::json;
@@ -10,14 +11,17 @@ use std::{
     time::{Duration, Instant},
 };
 
-fn settings(script: &str) -> MutationConfig {
-    MutationConfig::from_value(&json!({"targets": {"unit": {"sources": ["source.py"],
-        "command": ["python3", "-c", script], "timeoutSeconds": 1}}}))
+const SOURCE: &[u8] = b"const VALUE: bool = 1 < 2;\n";
+
+fn settings(action: &str) -> MutationConfig {
+    MutationConfig::from_value(&json!({"targets": {"unit": {"sources": ["source.rs"],
+        "command": target_command(action), "timeoutSeconds": 1}}}))
     .unwrap()
 }
 fn item() -> serde_json::Value {
-    json!({"id": "m", "path": "source.py", "ruleId": "comparison.less-to-greater",
-        "sourceHash": digest(b"1 < 2\n"), "span": {"startByte": 2, "endByte": 3, "startLine": 1},
+    let start = SOURCE.iter().position(|&b| b == b'<').unwrap();
+    json!({"id": "m", "path": "source.rs", "ruleId": "comparison.less-to-greater",
+        "sourceHash": digest(SOURCE), "span": {"startByte": start, "endByte": start + 1, "startLine": 1},
         "originalBytes": "PA==", "replacementBytes": "Pg==", "originalText": "<", "replacement": ">"})
 }
 #[cfg(unix)]
@@ -64,30 +68,17 @@ fn await_exit(child: &mut std::process::Child) -> Result<()> {
 #[given("a mutation subprocess project")]
 fn project(world: &mut crate::World) -> Result<()> {
     let dir = tempfile::tempdir()?;
-    fs::write(dir.path().join("source.py"), b"1 < 2\n")?;
+    fs::write(dir.path().join("source.rs"), SOURCE)?;
     world.put(dir);
     Ok(())
-}
-
-// The observer can terminate the process as soon as the marker exists.
-#[cfg(unix)]
-fn sleeping_child(marker: &str) -> String {
-    format!(
-        "from pathlib import Path; import os, time; pid = Path('pid.tmp'); \
-         pid.write_text(str(os.getpid())); pid.rename('{marker}'); time.sleep(60)"
-    )
 }
 
 #[cfg(unix)]
 #[when(regex = r"^the mutation command starts a child and (exits|times out)$")]
 fn spawn(world: &mut crate::World, behavior: String) -> Result<()> {
-    let parent = if behavior == "exits" { "pass" } else { "import time; time.sleep(60)" };
+    let action = if behavior == "exits" { "spawn-exit" } else { "spawn-wait" };
     let root = world.get::<tempfile::TempDir>().path();
-    let child = sleeping_child("child.pid");
-    let script = format!(
-        "import subprocess, sys, time; from pathlib import Path; subprocess.Popen([sys.executable, '-c', {child:?}]);\nwhile not Path('child.pid').exists(): time.sleep(0.01)\n{parent}"
-    );
-    let result = MutationRunner::new(root, &settings(&script))?.run(&[item()], &root.join("results"))?;
+    let result = MutationRunner::new(root, &settings(action))?.run(&[item()], &root.join("results"))?;
 
     world.put(result);
     Ok(())
@@ -100,7 +91,7 @@ fn cleanup(world: &mut crate::World, expected: String) -> Result<()> {
     let root = world.get::<tempfile::TempDir>().path();
     let pid: i32 = fs::read_to_string(root.join("child.pid"))?.parse()?;
     await_stopped(pid);
-    assert_eq!(fs::read(root.join("source.py"))?, b"1 < 2\n");
+    assert_eq!(fs::read(root.join("source.rs"))?, SOURCE);
     Ok(())
 }
 
@@ -110,7 +101,7 @@ fn interrupted_runner(root: &Path, signal: i32) -> Result<()> {
     unsafe {
         libc::sigaction(signal, std::ptr::null(), &mut before);
     }
-    let mut config = settings(&sleeping_child("ready"));
+    let mut config = settings("sleep");
     config.targets["unit"].timeout_seconds = 60.into();
     let error = MutationRunner::new(root, &config)?.run(&[item()], &root.join("results")).unwrap_err();
     assert!(error.to_string().contains("interrupted"));
@@ -119,7 +110,7 @@ fn interrupted_runner(root: &Path, signal: i32) -> Result<()> {
         libc::sigaction(signal, std::ptr::null(), &mut after);
     }
     assert_eq!(before.sa_sigaction, after.sa_sigaction);
-    assert_eq!(fs::read(root.join("source.py"))?, b"1 < 2\n");
+    assert_eq!(fs::read(root.join("source.rs"))?, SOURCE);
     Ok(())
 }
 
@@ -140,7 +131,7 @@ fn interrupt(world: &mut crate::World, name: String) -> Result<()> {
         .stderr(Stdio::inherit())
         .spawn()?;
     await_file(&root.join("ready"));
-    assert_ne!(fs::read(root.join("source.py"))?, b"1 < 2\n");
+    assert_ne!(fs::read(root.join("source.rs"))?, SOURCE);
     unsafe {
         libc::kill(child.id() as i32, signal);
     }
@@ -156,7 +147,7 @@ fn restored(world: &mut crate::World) -> Result<()> {
     let root = world.get::<tempfile::TempDir>().path();
     let pid: i32 = fs::read_to_string(root.join("ready"))?.parse()?;
     assert!(stopped(pid));
-    assert_eq!(fs::read(root.join("source.py"))?, b"1 < 2\n");
+    assert_eq!(fs::read(root.join("source.rs"))?, SOURCE);
     assert!(fs::read(root.join("results"))?.is_empty());
     Ok(())
 }

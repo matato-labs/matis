@@ -65,7 +65,7 @@ Feature: Execute mutation edits independently and preserve project files
 
     Examples:
       | file       |
-      | source.py  |
+      | source.rs  |
       | matis.json |
 
   Scenario: Check the log directory before replacing previous results
@@ -111,8 +111,8 @@ Feature: Execute mutation edits independently and preserve project files
     Examples:
       | path                |
       | absolute            |
-      | nested/../source.py |
-      | link.py             |
+      | nested/../source.rs |
+      | link.rs             |
 
   Scenario: Recover from interrupted progress and retry with the same runner
     When the mutation progress callback panics as a target starts
@@ -124,7 +124,8 @@ Feature: Execute mutation edits independently and preserve project files
     When the mutation runner applies 2 edits to results
     Then the mutation runner aborts after the first command without publishing results
 
-  Scenario: Execute edited Python instead of cached baseline code
-    Given the mutation command imports a Python module with cached baseline bytecode
+  Scenario: Isolate a target from cached baseline bytecode
+    Given the mutation target checks its bytecode cache settings
     When the mutation runner applies 1 edit to results
     Then the mutation runner counts 1 survived
+    And the mutation target's temporary cache is removed

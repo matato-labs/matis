@@ -1,21 +1,22 @@
 use super::{config::MutationConfig, digest, runner::MutationRunner};
+use crate::scenarios::mutation_target::command as target_command;
 use anyhow::Result;
 use base64::{Engine, engine::general_purpose::STANDARD};
 use cucumber::{given, then, when};
 use serde_json::{Value, json};
 use std::{fs, path::Path};
 
-const ORIGINAL: &[u8] = b"# caf\xc3\xa9\r\nvalue = 1 < 2\r\n";
+const ORIGINAL: &[u8] = b"// caf\xc3\xa9\r\nconst VALUE: bool = 1 < 2;\r\n";
 fn manifest() -> Value {
     let start = ORIGINAL.iter().position(|&ch| ch == b'<').unwrap();
-    json!({"id": "mutation", "path": "source.py", "ruleId": "comparison.less-to-greater",
+    json!({"id": "mutation", "path": "source.rs", "ruleId": "comparison.less-to-greater",
         "sourceHash": digest(ORIGINAL), "span": {"startByte": start, "endByte": start + 1, "startLine": 2},
         "originalBytes": STANDARD.encode(b"<"), "replacementBytes": STANDARD.encode(b">"),
         "originalText": "<", "replacement": ">"})
 }
-fn config(script: &str) -> MutationConfig {
-    MutationConfig::from_value(&json!({"targets": {"unit": {"sources": ["source.py"],
-        "command": ["python3", "-c", script], "timeoutSeconds": 1}}}))
+fn config(action: &str) -> MutationConfig {
+    MutationConfig::from_value(&json!({"targets": {"unit": {"sources": ["source.rs"],
+        "command": target_command(action), "timeoutSeconds": 1}}}))
     .unwrap()
 }
 fn records(root: &Path) -> Vec<Value> {
@@ -23,7 +24,7 @@ fn records(root: &Path) -> Vec<Value> {
 }
 fn project() -> tempfile::TempDir {
     let root = tempfile::tempdir().unwrap();
-    fs::write(root.path().join("source.py"), ORIGINAL).unwrap();
+    fs::write(root.path().join("source.rs"), ORIGINAL).unwrap();
     root
 }
 
@@ -45,9 +46,7 @@ fn setup(world: &mut crate::World) {
 
 #[given("the mutation command prints the edited source and checks the previous result was flushed")]
 fn logging(world: &mut crate::World) {
-    let script = "from pathlib import Path; import sys; p=Path('calls'); assert not p.exists() or len(Path('results').read_text().splitlines()) == 1; p.touch(); sys.stdout.buffer.write(Path('source.py').read_bytes()); sys.exit(5)";
-
-    world.get_mut::<Campaign>().settings = config(script);
+    world.get_mut::<Campaign>().settings = config("log-edit");
 }
 
 #[when(regex = r"^the mutation runner applies (\d+) edits? to (\S+)$")]
@@ -71,7 +70,7 @@ fn summary(world: &mut crate::World, count: usize, outcome: String) {
 
 #[then("the mutation runner leaves the original source bytes intact")]
 fn original(world: &mut crate::World) -> Result<()> {
-    assert_eq!(fs::read(world.get::<Campaign>().root().join("source.py"))?, ORIGINAL);
+    assert_eq!(fs::read(world.get::<Campaign>().root().join("source.rs"))?, ORIGINAL);
     Ok(())
 }
 
@@ -88,7 +87,7 @@ fn logs(world: &mut crate::World) -> Result<()> {
         assert_eq!(fs::read(root.join(format!("results.logs/{index}-0.log")))?, expected.as_bytes());
     }
     assert!(fs::read_to_string(&output)?.starts_with("{\"manifestId\": \"mutation\", \"path\": "));
-    assert_eq!(messages.iter().filter(|line| *line == "Source restored: source.py").count(), 2);
+    assert_eq!(messages.iter().filter(|line| *line == "Source restored: source.rs").count(), 2);
     assert!(messages.iter().any(|line| line.starts_with("Running target unit:")));
     assert!(messages.last().unwrap().starts_with("Completed 2 mutations"));
 
@@ -97,7 +96,7 @@ fn logs(world: &mut crate::World) -> Result<()> {
 
 #[when("the mutation runner repeats one edit with a new command")]
 fn rerun(world: &mut crate::World) -> Result<()> {
-    world.get_mut::<Campaign>().settings = config("print('new')");
+    world.get_mut::<Campaign>().settings = config("new-log");
     run(world, 1, "results".into())
 }
 
@@ -113,7 +112,7 @@ fn refreshed(world: &mut crate::World) -> Result<()> {
 fn cwd(world: &mut crate::World) -> Result<()> {
     let c = world.get_mut::<Campaign>();
     fs::create_dir(c.root().join("tests"))?;
-    c.settings = config("from pathlib import Path; assert Path('../source.py').is_file()");
+    c.settings = config("check-cwd");
     c.settings.targets["unit"].cwd = "tests".into();
     Ok(())
 }
@@ -151,10 +150,10 @@ fn no_targets(world: &mut crate::World) {
 
 #[given(regex = r"^the mutation project has a (surviving|killing) target and a missing command$")]
 fn pair(world: &mut crate::World, behavior: String) -> Result<()> {
-    let script = if behavior == "surviving" { "pass" } else { "raise SystemExit(1)" };
-    let target = |command: Vec<&str>| json!({"sources":["source.py"],"command":command,"timeoutSeconds":1});
+    let action = if behavior == "surviving" { "pass" } else { "fail" };
+    let target = |command: Vec<String>| json!({"sources":["source.rs"],"command":command,"timeoutSeconds":1});
     world.get_mut::<Campaign>().settings = MutationConfig::from_value(&json!({"targets":{
-        "first":target(vec!["python3","-c",script]),"second":target(vec!["/matis-missing-command"])
+        "first":target(target_command(action)),"second":target(vec!["/matis-missing-command".into()])
     }}))?;
     Ok(())
 }
@@ -213,10 +212,10 @@ fn outside(world: &mut crate::World) -> Result<()> {
     use std::os::unix::fs::symlink;
     let root = world.get::<Campaign>().root();
     let external = tempfile::tempdir()?;
-    fs::write(external.path().join("source.py"), ORIGINAL)?;
+    fs::write(external.path().join("source.rs"), ORIGINAL)?;
     fs::write(external.path().join("0-0.log"), b"keep")?;
     symlink(external.path(), root.join("results.logs"))?;
-    symlink(external.path().join("source.py"), root.join("link.py"))?;
+    symlink(external.path().join("source.rs"), root.join("link.rs"))?;
     fs::create_dir(root.join("nested"))?;
     world.put(external);
     Ok(())
@@ -244,7 +243,7 @@ fn external_log(world: &mut crate::World) -> Result<()> {
 #[given(regex = r"^the mutation manifest uses source path (\S+)$")]
 fn unsafe_source(world: &mut crate::World, path: String) {
     let c = world.get_mut::<Campaign>();
-    c.item["path"] = if path == "absolute" { json!(c.root().join("source.py")) } else { json!(path) };
+    c.item["path"] = if path == "absolute" { json!(c.root().join("source.rs")) } else { json!(path) };
     c.settings.targets["unit"].sources = vec!["**".into()];
 }
 
@@ -261,7 +260,7 @@ fn panic_and_retry(world: &mut crate::World) -> Result<()> {
         })
     }));
     assert!(interrupted.is_err());
-    assert_eq!(fs::read(root.join("source.py"))?, ORIGINAL);
+    assert_eq!(fs::read(root.join("source.rs"))?, ORIGINAL);
     assert!(fs::read(root.join("results"))?.is_empty());
 
     let retry = runner.run(&[manifest()], &root.join("results"));
@@ -272,9 +271,7 @@ fn panic_and_retry(world: &mut crate::World) -> Result<()> {
 
 #[given("the mutation command replaces the source with a directory")]
 fn sabotage(world: &mut crate::World) {
-    world.get_mut::<Campaign>().settings = config(
-        "from pathlib import Path; p=Path('source.py'); p.unlink(); p.mkdir(); Path('executed').write_text('once')",
-    );
+    world.get_mut::<Campaign>().settings = config("block-restore");
 }
 
 #[then("the mutation runner aborts after the first command without publishing results")]
@@ -286,17 +283,14 @@ fn aborted(world: &mut crate::World) -> Result<()> {
     Ok(())
 }
 
-#[given("the mutation command imports a Python module with cached baseline bytecode")]
-fn bytecode(world: &mut crate::World) -> Result<()> {
-    let root = world.get::<Campaign>().root();
-    assert!(
-        std::process::Command::new("python3")
-            .args(["-m", "py_compile", "source.py"])
-            .current_dir(root)
-            .status()?
-            .success()
-    );
+#[given("the mutation target checks its bytecode cache settings")]
+fn isolated_cache(world: &mut crate::World) {
+    world.get_mut::<Campaign>().settings = config("check-cache");
+}
 
-    world.get_mut::<Campaign>().settings = config("import source; assert source.value is False");
+#[then("the mutation target's temporary cache is removed")]
+fn removed_cache(world: &mut crate::World) -> Result<()> {
+    let path = fs::read_to_string(world.get::<Campaign>().root().join("cache-path"))?;
+    assert!(!Path::new(&path).try_exists()?);
     Ok(())
 }
