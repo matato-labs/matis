@@ -23,6 +23,8 @@ Both targets use `bdd/world.rs`. Store fixtures and results in each scenario's `
 
 ## Language snapshots
 
+Reserve standalone `#[test]` cases for comparisons with checked-in snapshots in the `snapshots` target. Run `cargo test --manifest-path matis-rust/Cargo.toml --locked --test snapshots` and inspect the expected and actual output before changing a baseline. Add a Cucumber scenario for any independent behavior, even when it uses the same sample.
+
 Use code samples and snapshot tests to cover language features without many separate tests. Add new language features and metrics to the samples in `matis-rust/tests/code_samples/`. Keep the checked-in snapshots in `matis-rust/tests/snapshots/`. Python samples are analyzer inputs, not a Python importer.
 
 # Checks
