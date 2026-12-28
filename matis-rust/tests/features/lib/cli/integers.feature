@@ -40,6 +40,11 @@ Feature: Decimal option compatibility
     When CLI normalizes the decimal with suffix ''
     Then CLI accepts the decimal
 
+  Scenario: Count digits before removing zeros and exclude separators at the limit
+    Given the CLI decimal starts with 4299 copies of digit ０
+    When CLI normalizes the decimal with suffix '_٢'
+    Then CLI returns decimal 2
+
   Scenario Outline: Count leading zeros toward the digit limit
     Given the CLI decimal starts with <count> copies of digit <digit>
     When CLI normalizes the decimal with suffix '<tail>'
@@ -49,6 +54,7 @@ Feature: Decimal option compatibility
       | count | digit | tail |
       | 4301  | 9     |      |
       | 4300  | 0     | 1    |
+      | 4300  | ０    | _٢   |
 
   Scenario: Compare numbers larger than a machine integer
     When CLI compares a hundred-digit magnitude with option bounds
@@ -57,13 +63,3 @@ Feature: Decimal option compatibility
   Scenario: Diagnostic quoting
     When CLI quotes control characters and a nonbreaking space for diagnostics
     Then CLI escapes whitespace and avoids quoting the apostrophe
-
-  Scenario: Count digits before removing zeros and exclude separators at the limit
-    Given the CLI decimal starts with 4299 copies of digit ０
-    When CLI normalizes the decimal with suffix '_٢'
-    Then CLI returns decimal 2
-
-  Scenario: Reject a separated Unicode digit beyond the limit
-    Given the CLI decimal starts with 4300 copies of digit ０
-    When CLI normalizes the decimal with suffix '_٢'
-    Then CLI rejects the decimal
