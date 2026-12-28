@@ -57,3 +57,13 @@ Feature: Decimal option compatibility
   Scenario: Diagnostic quoting
     When CLI quotes control characters and a nonbreaking space for diagnostics
     Then CLI escapes whitespace and avoids quoting the apostrophe
+
+  Scenario: Count digits before removing zeros and exclude separators at the limit
+    Given the CLI decimal starts with 4299 copies of digit ０
+    When CLI normalizes the decimal with suffix '_٢'
+    Then CLI returns decimal 2
+
+  Scenario: Reject a separated Unicode digit beyond the limit
+    Given the CLI decimal starts with 4300 copies of digit ０
+    When CLI normalizes the decimal with suffix '_٢'
+    Then CLI rejects the decimal
